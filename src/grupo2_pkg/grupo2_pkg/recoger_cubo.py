@@ -7,10 +7,10 @@ cuando el cubo esta entre los dedos (y_encuentro = centro de la pinza). Despues
 se cierra la pinza, se confirma el agarre por la apertura medida (se detiene en
 el ancho del cubo) y se levanta.
 
-  publica  /commands/waypoints       grupo2_interfaces/Waypoint  pose de link7 o apertura
+  publica  /commands/waypoints       grupo2_interfaces/Waypoint  pose del pinch_site o apertura
   publica  /commands/cancel_waypoint std_msgs/UInt16             cancelar un comando por id
   escucha  /proximity                sensor_msgs/Range           distancia al cubo
-  escucha  /feedback/tcp_pose        geometry_msgs/PoseStamped   pose alcanzada
+  escucha  /ik/state                 grupo2_interfaces/IKState   error de ik_nero respecto al objetivo
   escucha  /feedback/joint_states    sensor_msgs/JointState      apertura real
 
 El cierre sobre el cubo nunca llega a la apertura pedida (el cubo lo frena), asi

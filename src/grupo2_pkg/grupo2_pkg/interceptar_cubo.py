@@ -9,10 +9,10 @@ t_bajada + margen segundos antes, para que el dedo ya este en la via.
 
 recoger_cubo.py (P3) reutiliza esta clase con otro punto de encuentro.
 
-  publica  /commands/waypoints       grupo2_interfaces/Waypoint  pose de link7 o apertura
+  publica  /commands/waypoints       grupo2_interfaces/Waypoint  pose del pinch_site o apertura
   publica  /commands/cancel_waypoint std_msgs/UInt16             cancelar un comando por id
   escucha  /proximity                sensor_msgs/Range           distancia al cubo
-  escucha  /feedback/tcp_pose        geometry_msgs/PoseStamped   pose alcanzada
+  escucha  /ik/state                 grupo2_interfaces/IKState   error de ik_nero respecto al objetivo
   escucha  /feedback/joint_states    sensor_msgs/JointState      apertura real
 
 waypoint_manager ejecuta los comandos en orden, uno tras otro.
@@ -27,21 +27,21 @@ from collections import deque
 import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException
-from geometry_msgs.msg import PoseStamped
-from grupo2_interfaces.msg import Waypoint
+from grupo2_interfaces.msg import IKState, Waypoint
 from rclpy.node import Node
 from rclpy.time import Time
 from sensor_msgs.msg import JointState, Range
 from std_msgs.msg import UInt16
 
 
-# Orientacion de link7 (x, y, z, w): pinza 30 grados inclinada hacia fuera,
+# Orientacion del pinch_site (x, y, z, w): pinza 30 grados inclinada hacia fuera,
 # apertura a lo largo de la via (+Y). Alcanzable por la IK del brazo.
-Q_LINK7 = (0.348125, 0.624359, -0.597027, 0.364065)
+Q_PINCH = (0.348125, 0.624359, -0.597027, 0.364065)
 
-# Pose de link7 con el centro de los dedos sobre el cubo en y = 0 (cubo a
-# [-0.55, 0.0, 0.12] de base_link).
-OBJETIVO_LINK7 = (-0.4889, -0.0235, 0.2409)
+# Pose del pinch_site (centro de los dedos) sobre el cubo en y = 0 (cubo a
+# [-0.55, 0.0, 0.12] de base_link). Equivale a la antigua pose de link7
+# (-0.4889, -0.0235, 0.2409) con esta misma orientacion.
+OBJETIVO_PINCH = (-0.5563, 0.0, 0.1239)
 
 ESPERA = 'espera'
 SOBREVOLAR = 'sobrevolar'
@@ -61,7 +61,7 @@ class InterceptarCubo(Node):
         self.fase = ESPERA
         self.t0 = None
 
-        self.tcp = None
+        self.ik_state = None           # ultimo IKState de ik_nero
         self.apertura = None
         self.muestras = deque()        # (t, y_cubo) de las lecturas validas
         self.estimacion = None         # (y, v, t) del ultimo ajuste
@@ -78,8 +78,8 @@ class InterceptarCubo(Node):
     def setup_parameters(self, defaults):
         p = {
             'waypoint_topic': '/commands/waypoints',
-            'objetivo_link7': list(OBJETIVO_LINK7),   # m, pose de bajada
-            'orientacion_link7': list(Q_LINK7),       # x, y, z, w
+            'objetivo_pinch': list(OBJETIVO_PINCH),    # m, pose de bajada
+            'orientacion_pinch': list(Q_PINCH),       # x, y, z, w
             'altura_sobrevuelo': 0.08,                # m sobre el objetivo
             'sensor_y': -0.90,                        # m, posicion del sensor en Y
             'medio_cubo': 0.02,                       # m, del frente al centro del cubo
@@ -103,7 +103,7 @@ class InterceptarCubo(Node):
         for k, v in p.items():
             setattr(self, k, self.declare_parameter(k, v).value)
 
-        self.objetivo = np.array(self.objetivo_link7, dtype=float)
+        self.objetivo = np.array(self.objetivo_pinch, dtype=float)
         self.altura = float(self.altura_sobrevuelo)
         self.sobrevuelo = self.objetivo + np.array([0.0, 0.0, self.altura])
         self.y_int = float(self.y_encuentro)
@@ -114,7 +114,7 @@ class InterceptarCubo(Node):
         self.ultimo_id = 0
 
         self.create_subscription(Range, '/proximity', self.proximity_cb, 10)
-        self.create_subscription(PoseStamped, '/feedback/tcp_pose', self.tcp_cb, 10)
+        self.create_subscription(IKState, '/ik/state', self.ik_state_cb, 10)
         self.create_subscription(JointState, '/feedback/joint_states', self.joint_states_cb, 10)
 
         self.timer = self.create_timer(0.05, self.rutina_cb)
@@ -123,9 +123,8 @@ class InterceptarCubo(Node):
     # CALLBACKS
     # ========================================================
 
-    def tcp_cb(self, msg):
-        p = msg.pose.position
-        self.tcp = np.array([p.x, p.y, p.z])
+    def ik_state_cb(self, msg):
+        self.ik_state = msg
 
     def joint_states_cb(self, msg):
         if 'gripper' in msg.name:
@@ -185,11 +184,11 @@ class InterceptarCubo(Node):
         return msg
 
     def enviar_pose(self, pos):
-        """Encola un movimiento de link7 a pos; devuelve su id."""
+        """Encola un movimiento del pinch_site a pos; devuelve su id."""
         msg = self.nuevo_waypoint(Waypoint.COMMAND_MOVE)
         msg.pose.position.x, msg.pose.position.y, msg.pose.position.z = map(float, pos)
         (msg.pose.orientation.x, msg.pose.orientation.y,
-         msg.pose.orientation.z, msg.pose.orientation.w) = map(float, self.orientacion_link7)
+         msg.pose.orientation.z, msg.pose.orientation.w) = map(float, self.orientacion_pinch)
         self.pub_waypoint.publish(msg)
         return msg.id
 
@@ -216,7 +215,17 @@ class InterceptarCubo(Node):
         return time.monotonic() - self.t0 > self.timeout
 
     def cerca_de(self, objetivo):
-        return self.tcp is not None and math.dist(self.tcp, objetivo) < self.tol_pos
+        """True si ik_nero va hacia `objetivo` y ya esta a menos de tol_pos de el."""
+        if self.ik_state is None:
+            return False
+
+        t = self.ik_state.target
+        objetivo_ik = (t.position.x, t.position.y, t.position.z)
+
+        if math.dist(objetivo_ik, objetivo) > 1e-6:
+            return False  # el estado corresponde a otra pose
+
+        return self.ik_state.error_pos < self.tol_pos
 
     def al_bajar(self):
         """Siguiente fase con la pinza abajo."""
@@ -228,7 +237,7 @@ class InterceptarCubo(Node):
 
     def rutina_cb(self):
         if self.fase == ESPERA:
-            if (self.tcp is not None
+            if (self.ik_state is not None
                     and self.pub_waypoint.get_subscription_count() > 0
                     and self.pub_cancelar.get_subscription_count() > 0):
                 self.enviar_gripper(self.apertura_abierta)
