@@ -3,16 +3,16 @@
 """Ejecutor de waypoints: recibe comandos sueltos, los encola y los ejecuta en orden.
 
 No hay cinemática ni planificación: el nodo solo traduce cada comando de la cola
-a un setpoint en los tópicos del controlador y espera a que el feedback confirme
-que se cumplió antes de pasar al siguiente.
+a un setpoint y espera a que se confirme que se cumplió antes de pasar al siguiente.
+Los movimientos los resuelve ik_nero (pose del pinch_site -> articulaciones).
 
 Tópicos usados (los que levanta `ros2 launch nero_ctrl nero_can_ctrl.launch.py
 mode:=sim rviz:=false`):
 
-  publica  /control/move_p        geometry_msgs/PoseStamped  -> pose objetivo
+  publica  /ik/desired_pose       geometry_msgs/PoseStamped  -> pose objetivo del pinch_site (a 20 Hz mientras dure el movimiento)
   publica  /control/move_j        sensor_msgs/JointState     -> vuelta a la pose inicial
   publica  /control/joint_states  sensor_msgs/JointState     -> apertura gripper
-  escucha  /feedback/tcp_pose     geometry_msgs/PoseStamped  -> pose alcanzada
+  escucha  /ik/state              grupo2_interfaces/IKState  -> si ik_nero llegó, avanza o no converge
   escucha  /feedback/joint_states sensor_msgs/JointState     -> articulaciones y apertura reales
 
 Comandos propios:
@@ -29,7 +29,7 @@ from collections import deque
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from geometry_msgs.msg import PoseStamped
-from grupo2_interfaces.msg import Waypoint
+from grupo2_interfaces.msg import IKState, Waypoint
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Empty, UInt16
@@ -71,12 +71,14 @@ class WaypointManager(Node):
         self.t0 = None
         self.stage_timeout = None
 
-        self.tcp = None
+        self.ik_state = None            # último IKState recibido de ik_nero
+        self.ik_state_time = None       # momento en que llegó
         self.gripper_width = None
         self.joint_positions = None
 
         self.pos_setpoint = None
         self.gripper_setpoint = None
+        self.home_sent = False          # True cuando ya se mandó la pose inicial tras abortar
 
         self.setup_parameters()
         self.init_communications()
@@ -84,42 +86,42 @@ class WaypointManager(Node):
         self.get_logger().info("Ejecutor de waypoints listo. Esperando feedback del controlador...")
 
     def setup_parameters(self):
-        # Medido en simulación: un move_p se asienta en 0-1,8 mm (el residuo es la
-        # tolerancia de la IK del puente) en 2-4 s. El gripper es exponencial con
-        # tau ~2 s: llega exacto, pero tarda ~6 s en entrar en 2 mm y ~12 s en clavarlo.
-        self.declare_parameter("pos_tolerance", 0.004)      # m
+        # El gripper es exponencial con tau ~2 s: llega exacto, pero tarda ~6 s en
+        # entrar en 2 mm y ~12 s en clavarlo. Que un movimiento llegue o no converja
+        # lo decide ik_nero (/ik/state), aquí solo se vigila que ik_nero responda.
         self.declare_parameter("gripper_tolerance", 0.002)  # m
         self.declare_parameter("joint_tolerance", 0.02)     # rad
-        self.declare_parameter("move_timeout", 15.0)        # s
+        self.declare_parameter("move_timeout", 15.0)        # s, solo para volver a la pose inicial
         self.declare_parameter("gripper_timeout", 10.0)     # s
+        self.declare_parameter("ik_timeout", 1.0)           # s sin respuesta útil de ik_nero para abortar
 
-        self.pos_tolerance = self.get_parameter("pos_tolerance").value
         self.gripper_tolerance = self.get_parameter("gripper_tolerance").value
         self.joint_tolerance = self.get_parameter("joint_tolerance").value
         self.move_timeout = self.get_parameter("move_timeout").value
         self.gripper_timeout = self.get_parameter("gripper_timeout").value
+        self.ik_timeout = self.get_parameter("ik_timeout").value
 
     def init_communications(self):
         # Publishers
-        self.pub_pose = self.create_publisher(PoseStamped, "/control/move_p", 10)
+        self.pub_ik_pose = self.create_publisher(PoseStamped, "/ik/desired_pose", 10)
         self.pub_joints = self.create_publisher(JointState, "/control/move_j", 10)
         self.pub_direct = self.create_publisher(JointState, "/control/joint_states", 10)
 
         # Subscribers
-        self.create_subscription(PoseStamped, "/feedback/tcp_pose", self.tcp_cb, 10)
+        self.create_subscription(IKState, "/ik/state", self.ik_state_cb, 10)
         self.create_subscription(JointState, "/feedback/joint_states", self.joint_states_cb, 10)
         self.create_subscription(Waypoint, "/commands/waypoints", self.waypoint_cb, 50)
         self.create_subscription(UInt16, "/commands/cancel_waypoint", self.cancel_waypoint_cb, 10)
         self.create_subscription(Empty, "/commands/estop", self.estop_cb, 10)
 
-        # Timers
-        self.timer = self.create_timer(0.1, self.routine_cb)
+        # Timers: 20 Hz, porque en MOVING la pose se repite como latido (ik_nero se detiene si deja de llegar)
+        self.timer = self.create_timer(0.05, self.routine_cb)
 
 
     # ======= Callbacks feedback =======
-    def tcp_cb(self, msg):          #? Pose alcanzada por el centro del gripper 
-        p = msg.pose.position
-        self.tcp = (p.x, p.y, p.z)
+    def ik_state_cb(self, msg):     #? Estado de ik_nero: moving / reached / not_converged ...
+        self.ik_state = msg
+        self.ik_state_time = time.monotonic()
 
     def joint_states_cb(self, msg):  #? Articulaciones y apertura reales
         if "gripper" in msg.name:
@@ -241,7 +243,7 @@ class WaypointManager(Node):
          msg.pose.orientation.z,
          msg.pose.orientation.w) = waypoint["ori"]
 
-        self.pub_pose.publish(msg)
+        self.pub_ik_pose.publish(msg)
 
         self.pos_setpoint = waypoint["pos"]
 
@@ -295,6 +297,34 @@ class WaypointManager(Node):
         self.pub_joints.publish(msg)
 
 
+    def ik_state_is_stale(self):
+        # True si ik_nero no ha publicado /ik/state en ik_timeout (publica a 200 Hz): nodo caído o sin conexión
+        if self.ik_state_time is None:
+            return True
+
+        return (time.monotonic() - self.ik_state_time) > self.ik_timeout
+
+    def ik_target_matches(self, waypoint):
+        # True si el /ik/state recibido corresponde al waypoint activo y no a la pose anterior
+        if self.ik_state is None:
+            return False
+
+        target = self.ik_state.target
+        target_pos = (target.position.x, target.position.y, target.position.z)
+        target_ori = (target.orientation.x, target.orientation.y, target.orientation.z, target.orientation.w)
+
+        pos_error = math.dist(target_pos, waypoint["pos"])
+
+        # Producto punto entre cuaterniones unitarios (q y -q son la misma rotación, por eso el valor absoluto)
+        dot = 0.0
+        norm = 0.0
+        for i in range(4):
+            dot += target_ori[i] * waypoint["ori"][i]
+            norm += waypoint["ori"][i] ** 2
+        similarity = abs(dot) / math.sqrt(norm)
+
+        return (pos_error < 1e-6) and (similarity > 1.0 - 1e-6)
+
     def next_stage(self, stage, timeout=None):
         self.stage = stage
         self.t0 = time.monotonic()
@@ -320,14 +350,18 @@ class WaypointManager(Node):
         self.finish_active_waypoint()
 
     def abort(self, reason):
-        """Descarta toda la cola y vuelve a la pose inicial del launch."""
+        """Descarta toda la cola y vuelve a la pose inicial del launch.
+
+        La pose inicial no se manda aquí: al dejar de publicar /ik/desired_pose, ik_nero
+        frena una vez (paso nulo en /control/move_j) al cumplirse su timeout, y ese
+        mensaje pisaría la pose inicial. Se espera a que ik_nero se detenga (etapa GOING_HOME).
+        """
         self.get_logger().warn(reason)
-        self.get_logger().warn(f"Rutina abortada: {len(self.waypoints_queue)} comandos descartados. Volviendo a la pose inicial.")
+        self.get_logger().warn(f"Rutina abortada: {len(self.waypoints_queue)} comandos descartados. Esperando a que ik_nero frene para volver a la pose inicial.")
 
         self.waypoints_queue.clear()
         self.active_waypoint = None
-
-        self.send_init_pose()
+        self.home_sent = False
 
         self.next_stage(GOING_HOME, self.move_timeout)
 
@@ -337,13 +371,13 @@ class WaypointManager(Node):
         # ----------------------------------------------------
         if self.stage == WAIT_FEEDBACK:
             controller_ready = (
-                self.tcp is not None
-                and self.pub_pose.get_subscription_count() > 0
+                self.ik_state is not None
+                and self.pub_ik_pose.get_subscription_count() > 0
                 and self.pub_direct.get_subscription_count() > 0
             )
 
             if controller_ready:
-                self.get_logger().info("Controlador detectado. Esperando comandos en /commands/waypoints.")
+                self.get_logger().info("ik_nero y controlador detectados. Esperando comandos en /commands/waypoints.")
                 self.next_stage(IDLE)
 
             return
@@ -370,7 +404,7 @@ class WaypointManager(Node):
 
                 self.get_logger().info(f"Ejecutando id={waypoint['id']} move: pos={waypoint['pos']} ori={waypoint['ori']}")
 
-                self.next_stage(MOVING, self.move_timeout)
+                self.next_stage(MOVING)
             else:
                 self.send_gripper_waypoint(waypoint["gripper_width"])
 
@@ -381,21 +415,35 @@ class WaypointManager(Node):
             return
 
         # ----------------------------------------------------
-        # Esperar la llegada del brazo
+        # Esperar la llegada del brazo (la decide ik_nero)
         # ----------------------------------------------------
         if self.stage == MOVING:
-            error = math.dist(self.tcp, self.pos_setpoint)
+            waypoint = self.active_waypoint
 
-            if error < self.pos_tolerance:
-                self.get_logger().info(f"Completado id={self.active_waypoint['id']} move (error {1000 * error:.1f} mm).")
+            # Latido: ik_nero se detiene si deja de recibir la pose
+            self.send_pose_waypoint(waypoint)
+
+            matches = self.ik_target_matches(waypoint)
+            state = self.ik_state.state
+            elapsed = time.monotonic() - self.t0
+
+            if self.ik_state_is_stale():
+                self.abort(f"id={waypoint['id']} move: /ik/state no llega desde hace {self.ik_timeout:.1f} s. ¿Está corriendo ik_nero?")
+
+            elif matches and state == IKState.STATE_REACHED:
+                self.get_logger().info(f"Completado id={waypoint['id']} move (error {1000 * self.ik_state.error_pos:.1f} mm).")
 
                 self.finish_active_waypoint()
 
-            elif self.timed_out():
+            elif matches and state == IKState.STATE_NOT_CONVERGED:
                 self.abort(
-                    f"id={self.active_waypoint['id']} move no alcanzado en {self.move_timeout:.0f} s "
-                    f"(error {1000 * error:.1f} mm). Revisa si el controlador rechazó la IK."
+                    f"id={waypoint['id']} move: ik_nero no converge "
+                    f"(error {1000 * self.ik_state.error_pos:.1f} mm, {self.ik_state.error_rot:.3f} rad). "
+                    f"Pose inalcanzable o brazo cerca de singularidad / límite articular."
                 )
+
+            elif (elapsed > self.ik_timeout) and ((not matches) or state in (IKState.STATE_WAITING, IKState.STATE_TIMEOUT)):
+                self.abort(f"id={waypoint['id']} move: ik_nero no responde al objetivo (estado '{state}'). Revisa que reciba /feedback/joint_states.")
 
             return
 
@@ -425,6 +473,20 @@ class WaypointManager(Node):
         # Volviendo a la pose inicial tras un fallo
         # ----------------------------------------------------
         if self.stage == GOING_HOME:
+            # Primero se espera a que ik_nero esté detenido; si no responde, se manda igual pasado ik_timeout
+            if not self.home_sent:
+                ik_stopped = (self.ik_state is not None) and (self.ik_state.state in (IKState.STATE_TIMEOUT, IKState.STATE_WAITING))
+                waited_enough = (time.monotonic() - self.t0) > self.ik_timeout
+
+                if ik_stopped or waited_enough:
+                    self.send_init_pose()
+                    self.home_sent = True
+                    self.get_logger().info("ik_nero detenido. Enviando pose inicial.")
+
+                    self.next_stage(GOING_HOME, self.move_timeout)  # el plazo para llegar cuenta desde ahora
+
+                return
+
             if self.joint_positions is None:
                 return
 
@@ -444,17 +506,17 @@ class WaypointManager(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)              #? Inicializa ROS
-    node = WaypointManager()           #? Instancia de un nodo de clase WaypointManager
+    rclpy.init(args=args)              
+    node = WaypointManager()
 
     try:
-        rclpy.spin(node)               #? Permite ejecución continua de un nodo
+        rclpy.spin(node)               
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
         if rclpy.ok():
-            rclpy.shutdown()           #? Cierra el nodo al terminar la ejecución
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":
