@@ -23,7 +23,6 @@ class IK_Nero(Node):
 
         self.last_desired_received = None
         self.heartbeat = False
-        self.waypoint_timeout = 0.3   # s sin /ik/desired_pose para detener el brazo (el manager publica a 20 Hz)
 
         self.error_pos_norm = None
         self.error_rot_norm = None
@@ -46,6 +45,7 @@ class IK_Nero(Node):
         self.declare_parameter("robot_path", "scene_nero_cubo.xml")
         self.declare_parameter("alpha", 0.1)
         self.declare_parameter("max_step_joint", 0.004)
+        self.declare_parameter("waypoint_timeout", 0.3)      # s sin /ik/desired_pose para detener el brazo (el manager publica a 20 Hz)
         self.declare_parameter("error_pos_th", 0.004)       # m, igual que waypoint_manager
         self.declare_parameter("error_rot_th", 0.02)        # rad
         self.declare_parameter("max_stall_cycles", 400)      # ciclos sin mejorar para declarar not_converged (400 = 2 s a 200 Hz)
@@ -56,6 +56,7 @@ class IK_Nero(Node):
         self.robot_scene = self.get_parameter("robot_path").value
         self.alpha = self.get_parameter("alpha").value
         self.max_step_joint = self.get_parameter("max_step_joint").value
+        self.waypoint_timeout = self.get_parameter("waypoint_timeout").value
         self.error_pos_th = self.get_parameter("error_pos_th").value
         self.error_rot_th = self.get_parameter("error_rot_th").value
         self.max_stall_cycles = self.get_parameter("max_stall_cycles").value
