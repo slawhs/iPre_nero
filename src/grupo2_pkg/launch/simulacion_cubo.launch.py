@@ -4,9 +4,11 @@ Levanta:
   1. MuJoCo con scene_nero_cubo.xml (nero_ctrl, mode:=sim). El puente publica
      /proximity, /feedback/cubo_pose, /feedback/cubo_contacto y /feedback/cubo_agarre,
      y mueve el cubo segun /control/cubo.
-  2. waypoint_manager: ejecuta los comandos de /commands/waypoints.
-     Una rutina opcional `routine` de grupo2_pkg los publica.
-  3. Opcional: la cinta automatica (cube:=true).
+  2. ik_nero: resuelve la IK del pinch_site (/ik/desired_pose -> /control/move_j) y
+     publica su estado en /ik/state. Recibe la ruta del modelo MuJoCo como parametro.
+  3. waypoint_manager: ejecuta los comandos de /commands/waypoints y se los pasa a
+     ik_nero. Una rutina opcional `routine` de grupo2_pkg los publica.
+  4. Opcional: la cinta automatica (cube:=true).
 
 Hardware in the loop (hil:=true): en vez de la cinta automatica, el cubo simulado
 sigue al cubo real que mide el sensor URM37 conectado por USB.
@@ -26,13 +28,15 @@ P2 y P3 incluyen este launch: interceptar_cubo.launch.py y recoger_cubo.launch.p
 Ejemplos:
   ros2 launch grupo2_pkg simulacion_cubo.launch.py
   ros2 launch grupo2_pkg simulacion_cubo.launch.py cube_speed:=0.04 rviz:=true
+  ros2 launch grupo2_pkg simulacion_cubo.launch.py max_step_joint:=0.3 alpha:=0.5
   ros2 launch grupo2_pkg simulacion_cubo.launch.py routine:=interceptar_cubo
   ros2 launch grupo2_pkg simulacion_cubo.launch.py hil:=true sensor_port:=/dev/ttyACM0
 """
 
 import os
+from pathlib import Path
 
-from ament_index_python.packages import get_package_share_directory
+from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
@@ -48,6 +52,7 @@ from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 
 ESCENA = 'scene_nero_cubo.xml'
+CARPETA_MODELO = os.path.join('mujoco', 'agilex_arm', 'agilex_nero')
 
 # Cinta automatica (marco mundo): el cubo entra en Y_INICIO y recorre RECORRIDO en +Y.
 CUBO_X = -0.55
@@ -57,6 +62,42 @@ RECORRIDO = 1.60
 
 # Ultima linea de can_module al enviar la pose inicial.
 FIN_POSE_INICIAL = 'Published initial joint states (attempt 3/3)'
+
+
+def ruta_escena():
+    """Ruta absoluta de ESCENA, que ik_nero necesita para cargar el modelo.
+
+    Misma busqueda que display_mujoco.launch.py (agx_arm_description): variable
+    NERO_MUJOCO_DIR, share del paquete y, subiendo desde este archivo, mujoco/... o
+    src/mujoco/... (con --symlink-install realpath apunta a src/).
+    """
+    carpetas = []
+
+    if os.environ.get('NERO_MUJOCO_DIR'):
+        carpetas.append(os.path.expanduser(os.environ['NERO_MUJOCO_DIR']))
+
+    try:
+        share = get_package_share_directory('agx_arm_description')
+        carpetas.append(os.path.join(share, CARPETA_MODELO))
+    except PackageNotFoundError:
+        pass
+
+    carpeta = Path(__file__).resolve().parent
+    while True:
+        carpetas.append(str(carpeta / CARPETA_MODELO))
+        carpetas.append(str(carpeta / 'src' / CARPETA_MODELO))
+        if carpeta.parent == carpeta:
+            break
+        carpeta = carpeta.parent
+
+    for carpeta in carpetas:
+        ruta = os.path.join(carpeta, ESCENA)
+        if os.path.isfile(ruta):
+            return ruta
+
+    raise FileNotFoundError(
+        f"No se encontro la escena '{ESCENA}'. Carpetas probadas:\n  " + "\n  ".join(carpetas)
+        + "\nDefine NERO_MUJOCO_DIR con la carpeta del modelo.")
 
 
 def orden_arranque():
@@ -92,11 +133,24 @@ def nodos_tras_pose_inicial(context, *args, **kwargs):
         return LaunchConfiguration(nombre).perform(context)
 
     hil = arg('hil') == 'true'
-    acciones = [Node(
-        package='grupo2_pkg',
-        executable='waypoint_manager',
-        output='screen',
-    )]
+    acciones = [
+        Node(
+            package='grupo2_pkg',
+            executable='ik_nero',
+            output='screen',
+            parameters=[{
+                'robot_path': ruta_escena(),
+                'alpha': float(arg('alpha')),
+                'max_step_joint': float(arg('max_step_joint')),
+                'max_stall_cycles': int(arg('max_stall_cycles')),
+            }],
+        ),
+        Node(
+            package='grupo2_pkg',
+            executable='waypoint_manager',
+            output='screen',
+        ),
+    ]
 
     if arg('routine') != 'none':
         acciones.append(Node(
@@ -176,6 +230,12 @@ def generate_launch_description():
                               description='Lanzar RViz2 junto a MuJoCo'),
         DeclareLaunchArgument('routine', default_value='none',
                               description='Rutina de grupo2_pkg que envia waypoints ("none" = ninguna)'),
+        DeclareLaunchArgument('alpha', default_value='1.0',
+                              description='ik_nero: ganancia del paso de Newton (valor de simulacion)'),
+        DeclareLaunchArgument('max_step_joint', default_value='0.5',
+                              description='ik_nero: paso articular maximo por ciclo, en rad (valor de simulacion)'),
+        DeclareLaunchArgument('max_stall_cycles', default_value='1000',
+                              description='ik_nero: ciclos sin mejorar para declarar not_converged (1000 = 5 s a 200 Hz)'),
         DeclareLaunchArgument('cube', default_value='true', choices=['true', 'false'],
                               description='Cinta automatica (false si la rutina mueve el cubo)'),
         DeclareLaunchArgument('cube_speed', default_value='0.08',
