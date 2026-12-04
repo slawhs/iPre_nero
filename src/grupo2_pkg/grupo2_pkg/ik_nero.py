@@ -4,6 +4,7 @@ import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from geometry_msgs.msg import PoseStamped
+from std_msgs.msg import Empty
 from grupo2_interfaces.msg import IKState
 
 import mujoco
@@ -22,6 +23,7 @@ class IK_Nero(Node):
 
         self.last_desired_received = None
         self.heartbeat = False
+        self.waypoint_timeout = 0.3   # s sin /ik/desired_pose para detener el brazo (el manager publica a 20 Hz)
 
         self.error_pos_norm = None
         self.error_rot_norm = None
@@ -30,6 +32,7 @@ class IK_Nero(Node):
         self.stalled = False          # True si stalled_cycles superó max_stall_cycles
         self.last_state = None
         self.guard_active = False     # True mientras safe_constraints cancela el movimiento
+        self.hold_sent = False        # True si ya se publicó el paso nulo del timeout / not_converged
 
         self.control_timer = self.create_timer(0.005, self.control_cb)  # 200 Hz, igual que el feedback del brazo
 
@@ -43,7 +46,6 @@ class IK_Nero(Node):
         self.declare_parameter("robot_path", "scene_nero_cubo.xml")
         self.declare_parameter("alpha", 0.1)
         self.declare_parameter("max_step_joint", 0.004)
-        self.declare_parameter("waypoint_timeout", 1.0)
         self.declare_parameter("error_pos_th", 0.004)       # m, igual que waypoint_manager
         self.declare_parameter("error_rot_th", 0.02)        # rad
         self.declare_parameter("max_stall_cycles", 400)      # ciclos sin mejorar para declarar not_converged (400 = 2 s a 200 Hz)
@@ -54,7 +56,6 @@ class IK_Nero(Node):
         self.robot_scene = self.get_parameter("robot_path").value
         self.alpha = self.get_parameter("alpha").value
         self.max_step_joint = self.get_parameter("max_step_joint").value
-        self.waypoint_timeout = self.get_parameter("waypoint_timeout").value
         self.error_pos_th = self.get_parameter("error_pos_th").value
         self.error_rot_th = self.get_parameter("error_rot_th").value
         self.max_stall_cycles = self.get_parameter("max_stall_cycles").value
@@ -75,6 +76,7 @@ class IK_Nero(Node):
     def init_communications(self):
         self.joint_states_sub = self.create_subscription(JointState, "/feedback/joint_states", self.update_state_cb, 10)
         self.desired_pose_sub = self.create_subscription(PoseStamped, "/ik/desired_pose", self.update_desired_pose_cb, 10)
+        self.estop_sub = self.create_subscription(Empty, "/commands/estop", self.estop_cb, 10)
 
         self.control_joints_pub = self.create_publisher(JointState, "/control/move_j", 10)
         self.ik_state = self.create_publisher(IKState, "/ik/state", 10)
@@ -123,6 +125,19 @@ class IK_Nero(Node):
         if not self.heartbeat:
             self.get_logger().info(f"POSE RECIBIDA - {self.desired_pose}")
             self.heartbeat = True
+
+    def estop_cb(self, msg):
+        # Parada inmediata: se descarta el objetivo (no hay que esperar al timeout) y se sostiene la
+        # pose actual. El movimiento solo se reanuda cuando llegue un objetivo nuevo.
+        self.get_logger().error("E-STOP - Objetivo descartado, brazo detenido.")
+
+        self.desired_pose = None
+        self.last_desired_received = None
+        self.heartbeat = False
+        self.reset_progress()
+
+        if self.joints_state is not None:
+            self.publish_control_joints(np.zeros(7))
 
     def reset_progress(self):
         self.best_error = None
@@ -308,10 +323,18 @@ class IK_Nero(Node):
 
         timed_out = self.check_waypoint_timeout()
 
+        # Con timeout o not_converged (un fallo, hasta que llegue un objetivo distinto) no se avanza,
+        # pero se publica UNA vez un paso nulo (objetivo = pose actual): si no se publicara nada, el
+        # brazo seguiría hacia el último objetivo enviado, que está hasta max_step_joint por delante.
+        # Una sola vez, y no en cada ciclo, para no pisar a otro nodo que comande /control/move_j
+        # (p. ej. la vuelta a la pose inicial del waypoint_manager).
         if timed_out or (state == IKState.STATE_NOT_CONVERGED):
-            if self.joints_state is not None:
+            if (not self.hold_sent) and (self.joints_state is not None):
                 self.publish_control_joints(np.zeros(7))
+                self.hold_sent = True
             return
+
+        self.hold_sent = False
 
         step = self.inverse_kinematics()
 
