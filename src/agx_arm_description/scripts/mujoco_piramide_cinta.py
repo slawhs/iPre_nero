@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Simulacion de cinta con seis cubos fisicos; solo repone al inicio de la via.
+Reutiliza el sensor Range y el puente de articulaciones originales.
+"""
+import argparse
+import threading
+import time
+import mujoco
+import mujoco.viewer
+import numpy as np
+import rclpy
+from std_msgs.msg import UInt8
+from rcl_interfaces.msg import SetParametersResult
+from mujoco_viewer import MujocoBridge
+
+# Mantener coherente con scene_nero_piramide_cinta.xml.
+CINTA_X = -0.20
+CINTA_Z = 0.064
+CUBO = 0.05
+Y_ENTRADA = -0.80
+Y_FIN = -0.153  # limite del centro del cubo en la banda plana
+VELOCIDAD = 0.04              # m/s, empezar lento; calibrar antes de subir a 0.08
+
+
+class CintaPiramideBridge(MujocoBridge):
+    def __init__(self, scene, velocidad):
+        super().__init__(scene, 'control/joint_states', 'feedback/joint_states',
+                         200.0, gravcomp=False)
+        self.velocidad = velocidad
+        self.declare_parameter('velocidad_brazo', float(self.joint_speed))
+        self.add_on_set_parameters_callback(self.velocidad_cb)
+        self.siguiente = 1
+        self.activo = None
+        self.cubos = []
+        for n in range(1, 7):
+            b = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, f'piramide_cubo_{n}')
+            j = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, f'piramide_free_{n}')
+            if min(b, j) < 0:
+                raise RuntimeError(f'Falta cubo {n}')
+            self.cubos.append((b, int(self.model.jnt_qposadr[j]), int(self.model.jnt_dofadr[j])))
+        self.pinch = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, 'pinch_site')
+        if self.pinch < 0 or self.proximity.pub is None:
+            raise RuntimeError('Falta pinch_site o proximity_site')
+        # Primer modelo idealizado del sensor: rayo central, sin ecos del tablero.
+        # En hardware se usa el URM37 real; no este ajuste de rayos.
+        self.proximity.dirs_local = np.array([[0., 0., 1.]])
+        self.pub_carga = self.create_publisher(UInt8, '/piramide/cubo_en_cinta', 10)
+        self.create_subscription(UInt8, '/piramide/cargar_cinta', self.cargar, 10)
+        self.get_logger().info(f'Cinta activa a {self.velocidad:.3f} m/s; espera carga 1..6.')
+
+    def velocidad_cb(self, parametros):
+        for p in parametros:
+            if p.name == 'velocidad_brazo':
+                if not isinstance(p.value, float) or not 0.1 <= p.value <= 1.2:
+                    return SetParametersResult(successful=False, reason='Limite de simulacion: 0.1 a 1.2 rad/s')
+        for p in parametros:
+            if p.name == 'velocidad_brazo':
+                with self._data_lock:
+                    self.joint_speed = p.value
+                self.get_logger().info(f'Velocidad del brazo: {p.value:.2f} rad/s')
+        return SetParametersResult(successful=True)
+
+    def cargar(self, msg):
+        n = int(msg.data)
+        if not 1 <= n <= 6 or n != self.siguiente:
+            self.get_logger().warn(f'Carga rechazada: se esperaba cubo {self.siguiente}')
+            return
+        with self._data_lock:
+            if self.activo is not None:
+                b, _, _ = self.cubos[self.activo]
+                p = self.data.xpos[b]
+                if abs(p[0]-CINTA_X) < 0.08 and -0.872 < p[1] < Y_FIN+0.04:
+                    self.get_logger().warn('Cinta ocupada; no se carga otro cubo.')
+                    return
+            b, a, v = self.cubos[n-1]
+            entrada = np.array([CINTA_X, Y_ENTRADA, CINTA_Z+CUBO/2+0.0005])
+            if np.linalg.norm(self.data.site_xpos[self.pinch]-entrada) < 0.13:
+                self.get_logger().warn('Pinza cerca de la entrada; carga rechazada.')
+                return
+            if any(np.linalg.norm(self.data.xpos[c]-entrada) < 0.075 for c, _, _ in self.cubos):
+                self.get_logger().warn('Entrada ocupada; carga rechazada.')
+                return
+            self.data.qpos[a:a+3] = entrada
+            self.data.qpos[a+3:a+7] = [1, 0, 0, 0]
+            self.data.qvel[v:v+6] = 0
+            self.data.qvel[v+1] = self.velocidad  # entrada sobre banda en marcha
+            mujoco.mj_forward(self.model, self.data)
+            self.activo = n-1
+            self.siguiente += 1
+        self.pub_carga.publish(UInt8(data=n))
+        self.get_logger().info(f'CUBO {n} EN CINTA: avanzando por gravedad y contacto.')
+
+    def step(self):
+        with self._data_lock:
+            self._advance_trajectory()
+            # Banda idealizada: superficie de baja friccion y fuerza tangencial
+            # suave. Solo el cubo activo, mientras se apoya en la banda.
+            # No se fija el cubo a la pinza ni se teletransporta al destino.
+            if self.activo is not None:
+                b, _, v = self.cubos[self.activo]
+                f = self.data.xfrc_applied[b]
+                f[:] = 0
+                p = self.data.xpos[b]
+                if (abs(p[0]-CINTA_X) < 0.05 and -0.872 < p[1] < Y_FIN
+                        and abs(p[2]-(CINTA_Z+CUBO/2)) < 0.009):
+                    vel = self.data.qvel[v:v+3]
+                    f[0] = np.clip(-2.0*vel[0], -0.035, 0.035)
+                    f[1] = np.clip(2.0*(self.velocidad-vel[1]), -0.035, 0.035)
+            mujoco.mj_step(self.model, self.data)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('scene')
+    parser.add_argument('--cube-speed', type=float, default=VELOCIDAD)
+    args = parser.parse_args()
+    if not 0.015 <= args.cube_speed <= 0.15:
+        parser.error('cube-speed debe estar entre 0.015 y 0.15 m/s')
+    rclpy.init(args=[])
+    bridge = CintaPiramideBridge(args.scene, args.cube_speed)
+    spin = threading.Thread(target=rclpy.spin, args=(bridge,), daemon=True)
+    spin.start()
+    try:
+        with mujoco.viewer.launch_passive(bridge.model, bridge.data) as viewer:
+            sim_ref = bridge.data.time
+            wall_ref = last_sync = time.perf_counter()
+            while viewer.is_running() and rclpy.ok():
+                bridge.step()
+                now = time.perf_counter()
+                if now-last_sync >= 1.0/60.0:
+                    with bridge._data_lock:
+                        viewer.sync()
+                    last_sync = now
+                ahead = (bridge.data.time-sim_ref)-(time.perf_counter()-wall_ref)
+                if ahead > 0:
+                    time.sleep(ahead)
+                elif ahead < -0.5:
+                    sim_ref, wall_ref = bridge.data.time, time.perf_counter()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if rclpy.ok():
+            rclpy.shutdown()
+        spin.join(timeout=1.0)
+        bridge.destroy_node()
+
+
+if __name__ == '__main__':
+    main()
