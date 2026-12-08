@@ -28,7 +28,8 @@ Convenciones:
   - 'gripper' = ANCHO total en metros (0.0 a 0.1); el actuador de MuJoCo mueve un
     dedo (0 a 0.05) -> dedo = ancho / 2.
   - Un movimiento sin solucion de IK se rechaza con un aviso (como el brazo real).
-  - Gravedad compensada por defecto (el brazo real lo hace); --no-gravcomp la desactiva.
+  - Gravedad: activa en toda la escena (el cubo cae); el peso del robot se compensa
+    con torques en sus joints (el brazo real lo hace). --no-gravcomp la desactiva.
 
 Uso (lo invoca display_mujoco.launch.py):
     python3 mujoco_viewer.py <escena.xml> [--rate 200] [--joint-speed 0.8] [--lin-speed 0.1]
@@ -177,13 +178,29 @@ class MujocoBridge(Node):
 
         self.get_logger().info(f'Cargando escena MuJoCo: {scene_path}')
         self.model = mujoco.MjModel.from_xml_path(scene_path)
-        if gravcomp and hasattr(self.model, 'body_gravcomp'):
-            # El brazo real compensa su propio peso. Con los kp bajos de los actuadores de
-            # MuJoCo el brazo se hundia ~5 cm por debajo de lo ordenado; anular la gravedad
-            # en todos los cuerpos reproduce el comportamiento del real.
-            self.model.opt.gravity[:] = 0.0  # body_gravcomp asignado tras compilar no actua (ngravcomp=0)
-            self.get_logger().info('Compensacion de gravedad activada (--no-gravcomp la desactiva).')
+        # Compensacion de gravedad SOLO del robot (el brazo real compensa su propio peso).
+        # Antes se anulaba la gravedad de toda la escena, y el cubo flotaba. Ahora la
+        # gravedad sigue activa y en cada paso se aplica a los joints del robot el
+        # torque que la anula (qfrc_bias); los demas cuerpos (el cubo) caen normalmente.
+        self._gravcomp = gravcomp
+        if gravcomp:
+            self.get_logger().info(
+                'Compensacion de gravedad del robot activada (--no-gravcomp la desactiva).')
         self.data = mujoco.MjData(self.model)
+
+        # dofs del robot: los de base_link y sus descendientes (no el freejoint del cubo)
+        base_id_gc = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, BASE_BODY)
+
+        def _desciende(b):
+            while b > 0:
+                if b == base_id_gc:
+                    return True
+                b = int(self.model.body_parentid[b])
+            return False
+
+        self._robot_dofs = np.array(
+            [i for i in range(self.model.nv) if _desciende(int(self.model.dof_bodyid[i]))],
+            dtype=int)
 
         home_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_KEY, 'home')
         if home_id >= 0:
@@ -651,6 +668,9 @@ class MujocoBridge(Node):
         with self._data_lock:
             self._advance_trajectory()
             self.cubo.step()
+            if self._gravcomp:
+                # qfrc_bias (gravedad + Coriolis) del paso anterior: anula el peso del brazo
+                self.data.qfrc_applied[self._robot_dofs] = self.data.qfrc_bias[self._robot_dofs]
             mujoco.mj_step(self.model, self.data)
 
 

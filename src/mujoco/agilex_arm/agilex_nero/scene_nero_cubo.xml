@@ -2,18 +2,22 @@
   scene_nero_cubo.xml
   ===================
   Escena del grupo 2 para las preguntas 2 y 3 de la tarea: brazo Nero + un cubo
-  movil de 4 cm con articulacion libre.
+  movil de 4 cm con articulacion libre, sobre una mesa.
 
-  Es identica a scene_nero_arm.xml salvo por el body "cubo_movil". Se mantiene
-  como archivo aparte para no contaminar las escenas base del repositorio.
+  Es identica a scene_nero_arm.xml salvo por el body "cubo_movil" y la mesa.
+  Se mantiene como archivo aparte para no contaminar las escenas base del repositorio.
 
   Nombres que esperan los nodos de grupo2_pkg y el puente mujoco_viewer.py:
     - body  "cubo_movil"  (posicion del cubo)
     - joint "cubo_free"   (se impone qpos/qvel para moverlo)
     - geom  "cubo_tarea"  (deteccion de contacto con los dedos del gripper)
 
+  Gravedad: el cubo cae de verdad. mujoco_viewer.py ya no anula la gravedad de la
+  escena; compensa solo el peso del robot con torques en sus joints.
+
   Uso:
     ros2 launch nero_ctrl nero_can_ctrl.launch.py mode:=sim scene:=scene_nero_cubo.xml
+    ros2 launch oculus_reader teleop_single_nero_sim.launch.py scene:=scene_nero_cubo.xml
 -->
 <mujoco model="nero_scene_cubo">
   <include file="nero_arm.xml"/>
@@ -37,14 +41,15 @@
     <light pos="0 0 1.5" dir="0 0 -1" directional="true"/>
     <geom name="floor" size="0 0 0.05" type="plane" material="groundplane"/>
 
-    <!-- Cubo movil de 4 cm.
-         Viaja a la altura de una cinta transportadora (z = 0.12) cruzando en Y
-         por delante del robot, para que la pinza no tenga que bajar al suelo.
-         gravcomp="1" compensa su peso: hace de cinta sin dibujarla, de modo que
-         el cubo no cae cuando el puente no le esta imponiendo la trayectoria
-         (al arrancar la simulacion y despues del contacto). Quitalo si quieres
-         que el cubo caiga de verdad. -->
-    <body name="cubo_movil" pos="-0.55 0.0 0.12" gravcomp="1">
+    <!-- Mesa / cinta: superficie a z = 0.10, a lo largo de Y por delante del robot.
+         El cubo (4 cm) apoyado en ella queda con su centro a z = 0.12, la misma
+         altura que usa la cinta de /control/cubo. Si lo sueltas en el aire, cae aqui
+         (o al suelo, si queda fuera de la mesa). -->
+    <geom name="mesa" type="box" size="0.08 0.85 0.05" pos="-0.55 0 0.05"
+          rgba="0.45 0.35 0.25 1" friction="1.0 0.005 0.0001"/>
+
+    <!-- Cubo movil de 4 cm, sin gravcomp: tiene peso y cae por gravedad. -->
+    <body name="cubo_movil" pos="-0.55 0.0 0.12">
 
       <freejoint name="cubo_free"/>
 
@@ -58,6 +63,16 @@
             conaffinity="1"/>
 
     </body>
+
+
+    <!-- Zona prohibida de la CBF (solo visual: contype/conaffinity 0, sin colisión).
+         Debe coincidir con ZONE_SPHERES / ZONE_BOXES de teleop_single_nero_sim.launch.py
+         (ambos en el marco base_link, que aquí coincide con el mundo).
+         Esfera: size = radio.  Caja: size = semi-lados. -->
+    <geom name="zona_cbf" type="sphere" size="0.08" pos="-0.42 0.03 0.26"
+          rgba="1 0 0 0.3" contype="0" conaffinity="0"/>
+    <!-- <geom name="zona_cbf_caja" type="box" size="0.06 0.10 0.06" pos="-0.42 0 0.26"
+          rgba="1 0 0 0.3" contype="0" conaffinity="0"/> -->
 
     <!-- P4: sensor de proximidad simulado -> /proximity (scripts/sim_proximity.py).
          Mide a lo largo del eje +Z del site, aqui +Y: la direccion de avance del cubo.
