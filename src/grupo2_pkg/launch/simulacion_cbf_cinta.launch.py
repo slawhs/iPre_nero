@@ -1,8 +1,12 @@
 """Simulacion de la CBF sobre la cinta (nunca inicia el backend CAN real).
 
-  mujoco_cbf_cinta.py  -> cinta con un cubo cada `periodo` s, publica /cbf/obstaculos
+  mujoco_cbf_cinta.py  -> cinta (eje en x = -0.34) con un cubo cada `periodo` s,
+                          brazo ya en la pose de espera sobre la cinta, publica /cbf/obstaculos
   ik_nero_cbf          -> ik_nero + filtro CBF: pasa por arriba de los cubos
   esquivar_cubos_cinta -> mantiene la pinza baja sobre la cinta (si demo:=true)
+
+No lanza nero_ctrl (main_node / can_module): su unica tarea en simulacion es mandar
+el brazo a la pose home, y aqui el brazo arranca directamente sobre la cinta.
 
 Uso:
   ros2 launch grupo2_pkg simulacion_cbf_cinta.launch.py
@@ -23,6 +27,9 @@ from launch_ros.parameter_descriptions import ParameterValue
 # Colina de la CBF: la misma en el IK y en el dibujo del visor.
 CBF_ALTURA = 0.075
 CBF_SIGMA = 0.06
+# s que se adelanta la colina. Mayor que el defecto del nodo (0.25 s) porque el servo
+# de MuJoCo va detrás del comando: con 0.25 s las puntas pasaban a ~8 mm del cubo.
+CBF_ANTICIPACION = 0.5
 
 
 def workspace():
@@ -35,7 +42,7 @@ def workspace():
 def generate_launch_description():
     root = workspace()
     model = Path(os.environ.get('NERO_MUJOCO_DIR', str(root / 'src/mujoco/agilex_arm/agilex_nero')))
-    scene = model / 'scene_nero_piramide_cinta.xml'
+    scene = model / 'scene_nero_cbf_cinta.xml'
     script = root / 'src/agx_arm_description/scripts/mujoco_cbf_cinta.py'
     if not scene.is_file():
         raise FileNotFoundError(str(scene))
@@ -46,23 +53,21 @@ def generate_launch_description():
              '--periodo', LaunchConfiguration('periodo'),
              '--cbf-altura', str(CBF_ALTURA), '--cbf-sigma', str(CBF_SIGMA)],
         output='screen')
-    main = Node(package='nero_ctrl', executable='main_node', name='main_node', output='screen')
-    can = Node(package='nero_ctrl', executable='can_module', name='can_module', output='screen')
     ik = Node(package='grupo2_pkg', executable='ik_nero_cbf', name='ik_nero', output='screen',
               parameters=[{'robot_path': str(scene), 'alpha': 1.0,
                            'max_step_joint': 0.5, 'max_stall_cycles': 1000,
                            'cbf_enable': ParameterValue(LaunchConfiguration('cbf'), value_type=bool),
-                           'cbf_altura': CBF_ALTURA, 'cbf_sigma': CBF_SIGMA}])
+                           'cbf_altura': CBF_ALTURA, 'cbf_sigma': CBF_SIGMA,
+                           'cbf_anticipacion': CBF_ANTICIPACION}])
     demo = Node(package='grupo2_pkg', executable='esquivar_cubos_cinta', output='screen',
+                parameters=[{'transito': False}],
                 condition=IfCondition(LaunchConfiguration('demo')))
-    start = ExecuteProcess(cmd=['ros2', 'topic', 'pub', '--once', '-w', '1',
-                                '/start_running_nodes', 'std_msgs/msg/Bool', '{data: true}'],
-                           output='screen')
     started = False
 
-    def after_home(event):
+    def sim_lista(event):
+        # El simulador imprime esto cuando ya puso el brazo sobre la cinta y publica feedback.
         nonlocal started
-        if not started and 'Published initial joint states (attempt 3/3)' in event.text.decode(errors='ignore'):
+        if not started and 'Cinta CBF:' in event.text.decode(errors='ignore'):
             started = True
             return [ik, TimerAction(period=2.0, actions=[demo])]
         return None
@@ -72,9 +77,8 @@ def generate_launch_description():
         DeclareLaunchArgument('periodo', default_value='6.0', description='s entre cubos'),
         DeclareLaunchArgument('cbf', default_value='true', description='false = sin CBF (para comparar)'),
         DeclareLaunchArgument('demo', default_value='true', description='lanza esquivar_cubos_cinta'),
-        RegisterEventHandler(OnProcessIO(target_action=can, on_stdout=after_home, on_stderr=after_home)),
+        RegisterEventHandler(OnProcessIO(target_action=viewer, on_stdout=sim_lista, on_stderr=sim_lista)),
         RegisterEventHandler(OnProcessExit(target_action=viewer,
             on_exit=[EmitEvent(event=Shutdown(reason='Visor de la cinta CBF cerrado'))])),
         viewer,
-        TimerAction(period=2.0, actions=[main, can, start]),
     ])

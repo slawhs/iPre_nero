@@ -14,6 +14,9 @@ Parámetros:
   patrulla_y       lista de Y (m) que se recorren en orden, cambiando cada
                    periodo_patrulla s. Vacía = pose fija.
   periodo_patrulla s en cada punto de la patrulla.
+  transito         true: sube primero a Z_TRANSITO y luego baja (para partir
+                   desde home). simulacion_cbf_cinta lo pone en false porque
+                   el brazo ya arranca en la pose de espera.
 
 No usa waypoint_manager: no lanzar otra rutina que publique /ik/desired_pose.
 /commands/estop detiene la publicación (ik_nero frena por timeout).
@@ -27,8 +30,9 @@ from grupo2_interfaces.msg import IKState
 from rclpy.node import Node
 from std_msgs.msg import Empty
 
-# Mismo marco y orientación que la recogida de armar_piramide_cinta.py.
-CINTA_X = -0.20
+# Eje de la cinta de scene_nero_cbf_cinta.xml: 34 cm del centro del brazo en -x.
+# Orientación de la pinza igual que la recogida de armar_piramide_cinta.py.
+CINTA_X = -0.34
 Y_ESPERA = -0.35
 # Pinch a 13 cm: las puntas quedan a ~9.2 cm, por debajo de la cara
 # superior del cubo (6.4 cm de banda + 5 cm de cubo = 11.4 cm).
@@ -56,7 +60,7 @@ class EsquivarCubosCinta(Node):
         self.create_subscription(Empty, '/commands/estop', self.estop_cb, 10)
         self.detenido = False
         self.estado = None
-        self.en_transito = True
+        self.en_transito = bool(self.declare_parameter('transito', True).value)
         self.indice = 0
         self.t_cambio = self.get_clock().now()
         self.create_timer(0.05, self.latido)

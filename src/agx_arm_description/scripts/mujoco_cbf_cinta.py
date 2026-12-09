@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Cinta con flujo continuo de cubos para probar la CBF de ik_nero_cbf.
 
-Reutiliza la escena de la pirámide (scene_nero_piramide_cinta.xml: cinta y seis
-cubos libres de 5 cm) y el puente MujocoBridge, pero en vez de cargar un cubo
-por orden de la rutina:
+Usa scene_nero_cbf_cinta.xml (cinta con su eje en x = -0.34 y seis cubos libres
+de 5 cm) y el puente MujocoBridge, pero en vez de cargar un cubo por orden de
+una rutina:
+
+  - arranca con el brazo ya en la pose de espera sobre la cinta (IK al iniciar),
+    para que pueda esquivar desde el primer cubo,
 
   - pone un cubo en la entrada de la cinta cada --periodo segundos,
   - lo empuja con la misma banda idealizada que mujoco_piramide_cinta.py,
@@ -27,20 +30,29 @@ from std_msgs.msg import Float64MultiArray
 
 from mujoco_viewer import MujocoBridge
 
-# Mantener coherente con scene_nero_piramide_cinta.xml / mujoco_piramide_cinta.py.
-CINTA_X = -0.20
+# El eje X de la cinta se lee del body "base_cinta" de la escena. El resto,
+# coherente con cinta_cbf.xml / mujoco_piramide_cinta.py.
 CINTA_Z = 0.064
 CUBO = 0.05
 Y_ENTRADA = -0.80
 Y_INICIO_BANDA = -0.872
 Y_FIN = -0.153            # limite del centro del cubo en la banda plana
 Z_SOBRE_BANDA = CINTA_Z + CUBO / 2
+# Pose inicial del pinch_site: la de espera de esquivar_cubos_cinta (x = eje de la cinta).
+Y_INICIAL = -0.35
+Z_INICIAL = 0.13
+Q_PINZA_ABAJO = (0.0, math.sqrt(0.5), 0.0, math.sqrt(0.5))   # x, y, z, w
+Q_SEMILLA = np.array([0.5, 0.742, 0.901, 1.513, -0.633, -0.06, 1.184])  # pinza abajo sobre la cinta
 
 
 class CintaCBFBridge(MujocoBridge):
     def __init__(self, scene, velocidad, periodo, joint_speed, altura, sigma):
         super().__init__(scene, 'control/joint_states', 'feedback/joint_states',
                          200.0, joint_speed=joint_speed, gravcomp=False)
+        cinta = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, 'base_cinta')
+        if cinta < 0:
+            raise RuntimeError('Falta el body base_cinta en la escena')
+        self.cinta_x = float(self.model.body_pos[cinta][0])
         self.velocidad = velocidad
         self.periodo = periodo
         self.altura = altura
@@ -55,17 +67,58 @@ class CintaCBFBridge(MujocoBridge):
             reposo = self.data.qpos[a:a + 7].copy()
             self.cubos.append({'body': b, 'qadr': a, 'dadr': v, 'reposo': reposo, 'en_cinta': False})
         self.pinch = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, 'pinch_site')
+        self.pose_inicial()
         self.t_ultima_carga = -math.inf
         self.obstaculos = []           # copia para el visor: [(centro, velocidad)]
         self.pub_obs = self.create_publisher(Float64MultiArray, '/cbf/obstaculos', 10)
         self.create_timer(0.02, self.publicar_obstaculos)
         self.get_logger().info(
-            f'Cinta CBF: {self.velocidad:.3f} m/s, un cubo cada {self.periodo:.1f} s. '
-            f'Obstaculos en /cbf/obstaculos.')
+            f'Cinta CBF: eje en x={self.cinta_x:.3f} m, {self.velocidad:.3f} m/s, un cubo cada '
+            f'{self.periodo:.1f} s. Obstaculos en /cbf/obstaculos.')
+
+    # ------------------------------------------------------- pose inicial
+    def pose_inicial(self):
+        """Pone el brazo (qpos y ctrl) con el pinch en la pose de espera sobre la cinta."""
+        objetivo = np.array([self.cinta_x, Y_INICIAL, Z_INICIAL])
+        qx, qy, qz, qw = Q_PINZA_ABAJO
+        R_obj = np.zeros(9)
+        mujoco.mju_quat2Mat(R_obj, np.array([qw, qx, qy, qz]))
+        R_obj = R_obj.reshape(3, 3)
+        d = mujoco.MjData(self.model)
+        jacp = np.zeros((3, self.model.nv))
+        jacr = np.zeros((3, self.model.nv))
+        q = Q_SEMILLA.copy()
+        for _ in range(500):
+            d.qpos[self._arm_qadr] = q
+            mujoco.mj_kinematics(self.model, d)
+            mujoco.mj_comPos(self.model, d)   # lo necesita mj_jacSite
+            R_err = R_obj @ d.site_xmat[self.pinch].reshape(3, 3).T
+            rot = np.zeros(3)
+            quat = np.zeros(4)
+            mujoco.mju_mat2Quat(quat, R_err.flatten())
+            mujoco.mju_quat2Vel(rot, quat, 1.0)
+            e = np.concatenate([objetivo - d.site_xpos[self.pinch], rot])
+            if np.linalg.norm(e[:3]) < 1e-4 and np.linalg.norm(e[3:]) < 1e-3:
+                break
+            mujoco.mj_jacSite(self.model, d, jacp, jacr, self.pinch)
+            dofs = [int(self.model.jnt_dofadr[self.model.actuator_trnid[a, 0]]) for a in self._arm_aid]
+            J = np.vstack([jacp, jacr])[:, dofs]
+            q = np.clip(q + 0.5 * np.linalg.pinv(J) @ e, self._q_lo, self._q_hi)
+        else:
+            raise RuntimeError(f'IK de la pose inicial no converge (error {np.linalg.norm(e[:3])*1000:.1f} mm)')
+        with self._data_lock:
+            self.data.qpos[self._arm_qadr] = q
+            self.data.qvel[:] = 0
+            self.data.ctrl[self._arm_aid] = q
+            self._traj = None
+            self._jgoal = None
+            mujoco.mj_forward(self.model, self.data)
+        self.get_logger().info(f'Brazo en la pose inicial sobre la cinta: pinch={objetivo.round(3).tolist()}, '
+                               f'q={np.round(q, 3).tolist()}')
 
     # ------------------------------------------------------------- cubos
     def _sobre_banda(self, p):
-        return (abs(p[0] - CINTA_X) < 0.05 and Y_INICIO_BANDA < p[1] < Y_FIN
+        return (abs(p[0] - self.cinta_x) < 0.05 and Y_INICIO_BANDA < p[1] < Y_FIN
                 and abs(p[2] - Z_SOBRE_BANDA) < 0.009)
 
     def _retirar(self, cubo):
@@ -78,7 +131,7 @@ class CintaCBFBridge(MujocoBridge):
         libres = [c for c in self.cubos if not c['en_cinta']]
         if not libres:
             return
-        entrada = np.array([CINTA_X, Y_ENTRADA, Z_SOBRE_BANDA + 0.0005])
+        entrada = np.array([self.cinta_x, Y_ENTRADA, Z_SOBRE_BANDA + 0.0005])
         if any(c['en_cinta'] and np.linalg.norm(self.data.xpos[c['body']] - entrada) < 0.09
                for c in self.cubos):
             return  # entrada ocupada: se intenta en el siguiente paso
