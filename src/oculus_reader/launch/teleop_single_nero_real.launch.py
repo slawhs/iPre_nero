@@ -12,11 +12,15 @@ El modelo MuJoCo sirve para la cinemática y, con mujoco_viewer:=true (por defec
 abre además una ventana de MuJoCo que refleja el brazo real (gemelo digital) y muestra
 el objetivo del Quest como una esfera verde. No hay física: solo se visualiza.
 
-ANTES: bash src/agx_arm_ros/scripts/can_activate.sh   (CAN activo, `ip link show can0`)
+ANTES: nero_can_ctrl corriendo (es el ÚNICO driver del brazo):
+         ros2 launch nero_ctrl nero_can_ctrl.launch.py fast_mode:=true
+       Comprobar:  ros2 topic info /feedback/joint_states   -> Publisher count: 1
+       (Sin nero_can_ctrl: start_driver:=true, con el CAN activo, `ip link show can0`.)
+       La IK controla la brida (link7), igual que /feedback/tcp_pose con tcp_offset 0.
 PRUDENCIA: brazo despejado, mano en el botón de parada, primera prueba lenta.
 
   ros2 launch oculus_reader teleop_single_nero_real.launch.py
-  ros2 launch oculus_reader teleop_single_nero_real.launch.py fast_mode:=false
+  ros2 launch oculus_reader teleop_single_nero_real.launch.py start_driver:=true   # sin nero_can_ctrl
   ros2 launch oculus_reader teleop_single_nero_real.launch.py go_to_initial_pose:=false
   ros2 launch oculus_reader teleop_single_nero_real.launch.py mujoco_viewer:=false
   # más suave (más retardo) / más directo (más temblor):
@@ -43,7 +47,11 @@ from launch_ros.actions import Node
 
 MODEL_SUBDIR = os.path.join("mujoco", "agilex_arm", "agilex_nero")
 SCENE = "scene_nero_arm.xml"   # solo cinemática: sin mesa ni cubo
-TOOL_XYZ = [0.1755, 0.0, -0.0235]
+# Punto que controla la IK, relativo a link7 (la brida). [0, 0, 0] = la brida, el mismo
+# punto que publica /feedback/tcp_pose el driver de nero_can_ctrl (tcp_offset = 0), que
+# pub_delta_pose usa como referencia al empezar (A). IK y driver DEBEN usar el mismo offset.
+TOOL_XYZ = [0.0, 0.0, 0.0]
+TCP_OFFSET = "[" + ", ".join(str(v) for v in TOOL_XYZ) + ", 0.0, 0.0, 0.0]"
 
 # ---- Zonas prohibidas (CBF), marco base_link [m]. Mismas que la simulación. ----
 # Esferas: [cx, cy, cz, radio, ...]   Cajas: [cx, cy, cz, hx, hy, hz, ...]
@@ -84,7 +92,10 @@ def launch_setup(context, *args, **kwargs):
     oculus_share = get_package_share_directory("oculus_reader")
     ctrl_share = get_package_share_directory("agx_arm_ctrl")
 
-    # 1) Driver real por CAN (+ RViz del brazo). tcp_offset hace que
+    start_driver = LaunchConfiguration("start_driver").perform(context) == "true"
+    # 1) Driver real por CAN (+ RViz del brazo), SOLO con start_driver:=true. Por defecto se usa
+    #    el de nero_can_ctrl: dos drivers en el mismo CAN mezclan feedback y duplican comandos.
+    #    tcp_offset hace que
     #    /feedback/tcp_pose sea el centro del gripper, igual que la IK.
     driver = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -94,7 +105,7 @@ def launch_setup(context, *args, **kwargs):
             "arm_type": "nero",
             "auto_enable": "true",
             "effector_type": "agx_gripper",
-            "tcp_offset": "[0.1755, 0.0, -0.0235, 0.0, 0.0, 0.0]",
+            "tcp_offset": TCP_OFFSET,
             "control": "false",
             "fast_mode": LaunchConfiguration("fast_mode"),
         }.items(),
@@ -152,9 +163,15 @@ def launch_setup(context, *args, **kwargs):
         condition=IfCondition(LaunchConfiguration("rviz")),
     )
     delay = float(LaunchConfiguration("start_delay").perform(context))
+    if not start_driver:
+        info = LogInfo(msg="[teleop_real] start_driver:=false: se usa el driver de nero_can_ctrl "
+                           "(debe estar corriendo; tcp_offset 0, igual que esta IK).")
+    else:
+        info = LogInfo(msg="[teleop_real] start_driver:=true: se lanza un driver propio. NO lo uses "
+                           "con nero_can_ctrl corriendo: habría dos drivers en el mismo CAN.")
     return [
-        LogInfo(msg=f"[teleop_real] modelo (solo cinemática): {scene_path}"),
-        driver, ik, mirror, pub_pose, rviz_quest,
+        LogInfo(msg=f"[teleop_real] modelo (solo cinemática): {scene_path}"), info,
+        *([driver] if start_driver else []), ik, mirror, pub_pose, rviz_quest,
         # pub_delta_pose espera a que el brazo llegue a la pose inicial
         TimerAction(period=delay, actions=[pub_delta]),
     ]
@@ -162,9 +179,14 @@ def launch_setup(context, *args, **kwargs):
 
 def generate_launch_description():
     return LaunchDescription([
-        DeclareLaunchArgument("can_port", default_value="can0"),
+        DeclareLaunchArgument("start_driver", default_value="false", choices=["true", "false"],
+                              description="Lanzar un driver agx_arm_ctrl propio. false (por defecto): "
+                                          "usar el de nero_can_ctrl, que debe estar corriendo"),
+        DeclareLaunchArgument("can_port", default_value="can0",
+                              description="Solo con start_driver:=true"),
         DeclareLaunchArgument("fast_mode", default_value="true", choices=["true", "false"],
-                              description="true: move_js (MIT, streaming). false: move_j"),
+                              description="Solo con start_driver:=true (con nero_can_ctrl se elige allí): "
+                                          "true: move_js (MIT, streaming). false: move_j"),
         DeclareLaunchArgument("max_joint_speed", default_value="0.6",
                               description="Límite de velocidad articular del comando [rad/s]"),
         DeclareLaunchArgument("go_to_initial_pose", default_value="true",

@@ -72,6 +72,8 @@ def launch_setup(context, *args, **kwargs):
                 "effector_type": "agx_gripper",
                 "tcp_offset": "[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]",
                 "control_enabled": "true",
+                # control/joint_states -> move_js (true, sin suavizado, streaming) o move_j (false)
+                "fast_mode": LaunchConfiguration("fast_mode").perform(context),
             }.items(),
         )
         return [backend, *nodes]
@@ -100,6 +102,12 @@ def generate_launch_description():
             default_value="real",
             choices=["real", "sim"],
             description="real: brazo fisico por CAN | sim: simulador MuJoCo",
+        ),
+        DeclareLaunchArgument(
+            "fast_mode",
+            default_value="false",
+            choices=["true", "false"],
+            description="Solo mode:=real: control/joint_states -> move_js (true) o move_j (false)",
         ),
         DeclareLaunchArgument(
             "can_port",

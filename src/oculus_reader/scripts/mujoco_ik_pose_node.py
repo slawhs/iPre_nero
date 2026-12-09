@@ -12,6 +12,8 @@ pub_pose.py y pub_delta_pose.py de QuestArmTeleop se usan sin cambios:
                                                 pose inicial de teleop (joint2=-30°, joint4=120°)
 
 Cadena de suavizado y seguridad (en orden):
+  0. Al empezar (A) se exige UN solo publicador de /feedback/joint_states (dos drivers del
+     brazo mezclan feedback y duplican comandos); el feedback desordenado se descarta.
   1. Guarda de saltos: si la pose del Quest salta más de max_input_jump_m /
      max_input_jump_deg entre dos mensajes (pérdida de tracking, re-localización),
      el brazo FRENA y la teleop queda bloqueada hasta soltar (B) y volver a empezar (A).
@@ -153,6 +155,7 @@ class MujocoIKPoseNode(Node):
         self.t_msg = None       # instante del último /delta_pose (aunque se descarte)
         self.fault = None       # motivo del bloqueo; None = sin falla
         self.braking = False
+        self.t_cart_stopped = None  # cuándo el setpoint cartesiano quedó quieto al frenar
         self.rate = max(float(gp("control_rate_hz")), 1.0)
         self.filter_enable = bool(gp("filter_enable"))
         filter_type = str(gp("filter_type")).strip().lower()
@@ -177,7 +180,9 @@ class MujocoIKPoseNode(Node):
 
         self.pub_cmd = self.create_publisher(JointState, gp("pin_joint_status_topic"), 10)
         self.pub_move_j = self.create_publisher(JointState, gp("move_j_topic"), 10)
-        self.create_subscription(JointState, gp("feedback_joint_topic"), self.feedback_cb, 10)
+        self.feedback_topic = gp("feedback_joint_topic")
+        self.fb_stamp = None    # sello del último feedback aceptado
+        self.create_subscription(JointState, self.feedback_topic, self.feedback_cb, 10)
         self.create_subscription(PoseStamped, gp("pose_stamped_topic"), self.pose_cb, 10)
         self.create_timer(0.5, self.initial_pose_timer)
         self.create_timer(1.0 / self.rate, self.control_loop)
@@ -190,6 +195,13 @@ class MujocoIKPoseNode(Node):
     def feedback_cb(self, msg: JointState):
         pos = dict(zip(msg.name, msg.position))
         if all(j in pos for j in ARM_JOINTS):
+            # descartar muestras más viejas que la última aceptada (llegan desordenadas si
+            # hay dos publicadores o la red las retrasa): si no, el estado salta hacia atrás
+            stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+            if stamp > 0.0:
+                if self.fb_stamp is not None and stamp < self.fb_stamp:
+                    return
+                self.fb_stamp = stamp
             self.q_fb = np.array([pos[j] for j in ARM_JOINTS])
 
     def initial_pose_timer(self):
@@ -236,6 +248,12 @@ class MujocoIKPoseNode(Node):
             self.raw_last = None
         if self.fault is not None:
             return
+        if new_session:
+            n_pub = self.count_publishers(self.feedback_topic)
+            if n_pub > 1:
+                self.latch(f"{n_pub} nodos publican {self.feedback_topic}: ¿hay dos drivers del brazo "
+                           f"(nero_can_ctrl + start_driver:=true)? Deja uno solo")
+                return
 
         # guarda de saltos sobre la pose cruda
         if self.raw_last is not None:
@@ -253,6 +271,9 @@ class MujocoIKPoseNode(Node):
             p, R = self.filt(t, p, R)
         self.target = (p, R)
         self.t_target = now
+        # un objetivo nuevo cancela el frenado: se sigue desde el estado actual (continuo)
+        self.braking = False
+        self.t_cart_stopped = None
 
     def latch(self, reason, hold_feedback=False):
         """Bloquea la teleop. hold_feedback: el brazo se queda donde está medido;
@@ -267,6 +288,7 @@ class MujocoIKPoseNode(Node):
             self.braking = self.cart.active
 
     def stop_motion(self):
+        self.t_cart_stopped = None
         self.cart.clear()
         self.joints.clear()
         self.q_out = None
@@ -321,14 +343,17 @@ class MujocoIKPoseNode(Node):
         if not np.all(np.isfinite(q_ik)):
             self.get_logger().error("IK devolvió valores no finitos; se descarta.")
             q_ik = self.joints.q
-        if self.braking:
-            q_lim = self.joints.step(q_ik, dt)
-            if cart_stopped and np.max(np.abs(self.joints.v)) < 1e-3:
+        q_lim = self.joints.step(q_ik, dt)
+        if self.braking and cart_stopped:
+            # fin del frenado: articulaciones casi quietas. La IK puede seguir moviendo el
+            # codo muy despacio en el espacio nulo, así que no se exige velocidad cero;
+            # y como respaldo, 1 s después de que el setpoint cartesiano se detuvo.
+            if self.t_cart_stopped is None:
+                self.t_cart_stopped = now
+            if np.max(np.abs(self.joints.v)) < 0.02 or now - self.t_cart_stopped > 1.0:
                 self.get_logger().info("Brazo detenido.")
                 self.stop_motion()
                 return
-        else:
-            q_lim = self.joints.step(q_ik, dt)
 
         # suavizado articular de primer orden (no rompe los límites: promedio convexo)
         if self.output_tau > 0.0:
