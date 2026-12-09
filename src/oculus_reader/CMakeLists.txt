@@ -25,6 +25,8 @@ install(PROGRAMS
   scripts/arm_ik_pose_node.py
   scripts/mujoco_ik_pose_node.py
   scripts/mujoco_ik.py
+  scripts/pose_filter.py
+  scripts/mujoco_mirror.py
   scripts/transformations.py
 
   DESTINATION lib/${PROJECT_NAME}

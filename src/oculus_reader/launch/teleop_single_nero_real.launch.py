@@ -1,0 +1,176 @@
+"""Teleoperación del Nero REAL con el Meta Quest, con la IK + CBF de MuJoCo.
+
+Misma cadena que la simulación, cambiando solo el simulador por el driver real:
+
+  Quest -> pub_pose -> pub_delta_pose -> /delta_pose -> mujoco_ik_pose_node (IK + CBF)
+        -> /control/joint_states -> agx_arm_ctrl (CAN) -> brazo real
+                                         |
+  /feedback/joint_states, /feedback/tcp_pose <---------+
+
+Reemplaza a arm_ik_pose_node.py (Pinocchio + CasADi) por mujoco_ik_pose_node.py.
+El modelo MuJoCo sirve para la cinemática y, con mujoco_viewer:=true (por defecto), se
+abre además una ventana de MuJoCo que refleja el brazo real (gemelo digital) y muestra
+el objetivo del Quest como una esfera verde. No hay física: solo se visualiza.
+
+ANTES: bash src/agx_arm_ros/scripts/can_activate.sh   (CAN activo, `ip link show can0`)
+PRUDENCIA: brazo despejado, mano en el botón de parada, primera prueba lenta.
+
+  ros2 launch oculus_reader teleop_single_nero_real.launch.py
+  ros2 launch oculus_reader teleop_single_nero_real.launch.py fast_mode:=false
+  ros2 launch oculus_reader teleop_single_nero_real.launch.py go_to_initial_pose:=false
+  ros2 launch oculus_reader teleop_single_nero_real.launch.py mujoco_viewer:=false
+  # más suave (más retardo) / más directo (más temblor):
+  ros2 launch oculus_reader teleop_single_nero_real.launch.py pos_min_cutoff:=0.8
+  ros2 launch oculus_reader teleop_single_nero_real.launch.py pos_min_cutoff:=3.0
+"""
+
+import os
+from pathlib import Path
+
+from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, OpaqueFunction, TimerAction
+from launch.conditions import IfCondition
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+MODEL_SUBDIR = os.path.join("mujoco", "agilex_arm", "agilex_nero")
+SCENE = "scene_nero_arm.xml"   # solo cinemática: sin mesa ni cubo
+TOOL_XYZ = [0.1755, 0.0, -0.0235]
+
+# ---- Zonas prohibidas (CBF), marco base_link [m]. Mismas que la simulación. ----
+# Esferas: [cx, cy, cz, radio, ...]   Cajas: [cx, cy, cz, hx, hy, hz, ...]
+# En el brazo real la zona NO se ve: márcala en el espacio con estas coordenadas.
+ZONE_SPHERES = [-0.42, 0.03, 0.26, 0.08]
+ZONE_BOXES = []
+CBF_MARGIN = 0.03
+
+
+def _model_dirs(arg):
+    dirs = []
+    if arg:
+        dirs.append(os.path.expanduser(arg))
+    if os.environ.get("NERO_MUJOCO_DIR"):
+        dirs.append(os.path.expanduser(os.environ["NERO_MUJOCO_DIR"]))
+    try:
+        dirs.append(os.path.join(get_package_share_directory("agx_arm_description"), MODEL_SUBDIR))
+    except PackageNotFoundError:
+        pass
+    d = Path(__file__).resolve().parent
+    while True:
+        dirs += [str(d / MODEL_SUBDIR), str(d / "src" / MODEL_SUBDIR)]
+        if d.parent == d:
+            break
+        d = d.parent
+    dirs.append(os.path.expanduser(os.path.join("~/iPre_nero/src", MODEL_SUBDIR)))
+    return dirs
+
+
+def launch_setup(context, *args, **kwargs):
+    cands = _model_dirs(LaunchConfiguration("model_dir").perform(context))
+    model_dir = next((c for c in cands if os.path.isfile(os.path.join(c, SCENE))), None)
+    if model_dir is None:
+        raise FileNotFoundError(
+            f"No se encontró {SCENE}. Probado:\n  " + "\n  ".join(cands)
+            + "\nUsa model_dir:=<carpeta agilex_arm/agilex_nero>.")
+    scene_path = os.path.join(model_dir, SCENE)
+    oculus_share = get_package_share_directory("oculus_reader")
+    ctrl_share = get_package_share_directory("agx_arm_ctrl")
+
+    # 1) Driver real por CAN (+ RViz del brazo). tcp_offset hace que
+    #    /feedback/tcp_pose sea el centro del gripper, igual que la IK.
+    driver = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(ctrl_share, "launch", "start_single_agx_arm_rviz.launch.py")),
+        launch_arguments={
+            "can_port": LaunchConfiguration("can_port"),
+            "arm_type": "nero",
+            "auto_enable": "true",
+            "effector_type": "agx_gripper",
+            "tcp_offset": "[0.1755, 0.0, -0.0235, 0.0, 0.0, 0.0]",
+            "control": "false",
+            "fast_mode": LaunchConfiguration("fast_mode"),
+        }.items(),
+    )
+
+    # 2) IK + CBF con MuJoCo
+    ik = Node(
+        package="oculus_reader",
+        executable="mujoco_ik_pose_node.py",
+        name="arm_ik_pose_node",
+        output="screen",
+        parameters=[{
+            "model_path": scene_path,
+            "tool_translation_xyz": TOOL_XYZ,
+            "zone_spheres": ZONE_SPHERES or [0.0],
+            "zone_boxes": ZONE_BOXES or [0.0],
+            "cbf_margin": CBF_MARGIN,
+            # el brazo real es más lento que el simulado: límite de velocidad prudente
+            "max_joint_speed": float(LaunchConfiguration("max_joint_speed").perform(context)),
+            "go_to_initial_pose": LaunchConfiguration("go_to_initial_pose").perform(context) == "true",
+            # anti-temblor
+            "control_rate_hz": float(LaunchConfiguration("control_rate_hz").perform(context)),
+            "pos_min_cutoff": float(LaunchConfiguration("pos_min_cutoff").perform(context)),
+            "rot_min_cutoff": float(LaunchConfiguration("rot_min_cutoff").perform(context)),
+            "output_tau": float(LaunchConfiguration("output_tau").perform(context)),
+        }],
+    )
+
+    # Ventana de MuJoCo (gemelo digital del brazo real)
+    mirror = Node(
+        package="oculus_reader", executable="mujoco_mirror.py", name="mujoco_mirror",
+        output="screen",
+        parameters=[{"model_path": scene_path}],
+        condition=IfCondition(LaunchConfiguration("mujoco_viewer")),
+    )
+
+    pub_pose = Node(
+        package="oculus_reader", executable="pub_pose.py", name="pub_pose_node",
+        output="screen",
+        arguments=["--ros-args", "-p", "ros_to_arm_rpy:=[-1.5708, 0.0, 0.0]"],
+    )
+    pub_delta = Node(
+        package="oculus_reader", executable="pub_delta_pose.py", name="pub_delta_pose_node",
+        output="screen",
+    )
+    rviz_quest = Node(
+        package="rviz2", executable="rviz2", name="rviz2_quest", output="screen",
+        arguments=["-d", os.path.join(oculus_share, "config", "oculus_reader.rviz")],
+        condition=IfCondition(LaunchConfiguration("rviz")),
+    )
+    delay = float(LaunchConfiguration("start_delay").perform(context))
+    return [
+        LogInfo(msg=f"[teleop_real] modelo (solo cinemática): {scene_path}"),
+        driver, ik, mirror, pub_pose, rviz_quest,
+        # pub_delta_pose espera a que el brazo llegue a la pose inicial
+        TimerAction(period=delay, actions=[pub_delta]),
+    ]
+
+
+def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument("can_port", default_value="can0"),
+        DeclareLaunchArgument("fast_mode", default_value="true", choices=["true", "false"],
+                              description="true: move_js (MIT, streaming). false: move_j"),
+        DeclareLaunchArgument("max_joint_speed", default_value="1.0",
+                              description="Límite de velocidad articular del comando [rad/s]"),
+        DeclareLaunchArgument("go_to_initial_pose", default_value="true",
+                              choices=["true", "false"],
+                              description="Mover el brazo a la pose inicial de teleop al arrancar"),
+        DeclareLaunchArgument("model_dir", default_value=""),
+        DeclareLaunchArgument("mujoco_viewer", default_value="true", choices=["true", "false"],
+                              description="Abrir la ventana de MuJoCo que refleja el brazo real"),
+        DeclareLaunchArgument("control_rate_hz", default_value="50.0",
+                              description="Frecuencia fija del lazo IK -> comando [Hz]"),
+        DeclareLaunchArgument("pos_min_cutoff", default_value="1.5",
+                              description="Filtro de posición [Hz]: menor = más suave y más retardo"),
+        DeclareLaunchArgument("rot_min_cutoff", default_value="1.5",
+                              description="Filtro de orientación [Hz]"),
+        DeclareLaunchArgument("output_tau", default_value="0.04",
+                              description="Suavizado articular [s] (0 = desactivado)"),
+        DeclareLaunchArgument("rviz", default_value="true", choices=["true", "false"]),
+        DeclareLaunchArgument("start_delay", default_value="15.0",
+                              description="Segundos antes de lanzar pub_delta_pose"),
+        OpaqueFunction(function=launch_setup),
+    ])
