@@ -10,7 +10,7 @@ de los cubos: sin la CBF, cada cubo chocaría con la pinza.
 
 Parámetros:
   x, y, z          pose del pinch_site en base_link (m). Por defecto sobre el
-                   eje de la cinta, en el punto de recogida de la pirámide.
+                   centro de la cinta, justo delante del brazo.
   patrulla_y       lista de Y (m) que se recorren en orden, cambiando cada
                    periodo_patrulla s. Vacía = pose fija.
   periodo_patrulla s en cada punto de la patrulla.
@@ -30,16 +30,18 @@ from grupo2_interfaces.msg import IKState
 from rclpy.node import Node
 from std_msgs.msg import Empty
 
-# Eje de la cinta de scene_nero_cbf_cinta.xml: 34 cm del centro del brazo en -x.
-# Orientación de la pinza igual que la recogida de armar_piramide_cinta.py.
+# Centro de la cinta de scene_nero_cbf_cinta.xml: 34 cm del centro del brazo en -x,
+# con el brazo a la mitad del lado largo. La pinza espera sobre ese centro.
 CINTA_X = -0.34
-Y_ESPERA = -0.35
+Y_ESPERA = 0.0
 # Pinch a 13 cm: las puntas quedan a ~9.2 cm, por debajo de la cara
 # superior del cubo (6.4 cm de banda + 5 cm de cubo = 11.4 cm).
 Z_ESPERA = 0.13
 # Primero se llega a esta altura (la de tránsito de la pirámide) y luego se baja.
 Z_TRANSITO = 0.23
-Q_PINZA_ABAJO = (0.0, math.sqrt(0.5), 0.0, math.sqrt(0.5))
+# Pinza hacia abajo: Q_ARRIBA de armar_piramide.py. Con la cinta delante del brazo,
+# la orientación de la recogida en cinta (0, .707, 0, .707) deja joint6 en su límite.
+Q_PINZA_ABAJO = (0.5, 0.5, -0.5, 0.5)
 
 
 class EsquivarCubosCinta(Node):

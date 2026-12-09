@@ -4,7 +4,7 @@ Rama: `feat/cbf_cinta` (basada en `feat/armar_piramide`).
 
 Los cubos avanzan solos por la cinta. Cada uno genera una **Control Barrier Function** (CBF) y el filtro de `ik_nero_cbf` corrige el movimiento del brazo para que ningún punto de la pinza entre en ella. La forma de la barrera hace que la corrección mínima sea **subir**: el brazo pasa por encima del cubo y vuelve a su pose cuando el cubo se ha ido.
 
-Escena propia, `scene_nero_cbf_cinta.xml`: la cinta (`cinta_cbf.xml`) tiene su eje en **x = −0,34 m**, es decir, 34 cm del centro del brazo en −x. La escena de la pirámide no cambia (x = −0,20). El brazo **arranca ya en la pose de espera sobre la cinta**: el simulador la resuelve por IK al iniciar, así que el brazo puede esquivar desde el primer cubo.
+Escena propia, `scene_nero_cbf_cinta.xml`: la cinta (`cinta_cbf.xml`) está **centrada en (−0,34, 0)**, a 34 cm del centro del brazo en −x y con el brazo a la mitad de su lado largo. Los cubos entran en y = −0,30, pasan por delante del brazo y salen en y = +0,35. La escena de la pirámide no cambia (centro en (−0,20, −0,50)). El brazo **arranca ya en la pose de espera sobre la cinta**: el simulador la resuelve por IK al iniciar, así que el brazo puede esquivar desde el primer cubo.
 
 **Estado:** solo simulación, validada de punta a punta en MuJoCo (§5).
 
@@ -46,7 +46,7 @@ El lanzamiento inicia:
 
 | Nodo | Función |
 | --- | --- |
-| `mujoco_cbf_cinta.py` | Pone el brazo con el pinch en (x de la cinta, −0,35, 0,13) y la pinza hacia abajo. Carga un cubo cada `periodo` s (el primero al arrancar), recicla los cubos al final, publica `/cbf/obstaculos` y dibuja las colinas (elipsoides rojos). El eje X de la cinta se lee del body `base_cinta`. |
+| `mujoco_cbf_cinta.py` | Pone el brazo con el pinch sobre el centro de la cinta, en (−0,34, 0, 0,13), con la pinza hacia abajo (`Q_ARRIBA`). Carga un cubo cada `periodo` s (el primero al arrancar), recicla los cubos al final, publica `/cbf/obstaculos` y dibuja las colinas (elipsoides rojos). El centro de la cinta se lee del body `base_cinta`. |
 | `ik_nero_cbf` (nombre `ik_nero`) | `ik_nero` + filtro CBF. Mismos tópicos, estados y guardas. |
 | `esquivar_cubos_cinta` | Mantiene esa pose, con las puntas **por debajo** de la cara superior de los cubos (pinch a z = 0,13 m). Se lanza con `transito:=false`. Si se ejecuta solo, por defecto sube primero a z = 0,23 m y luego baja. |
 
@@ -64,7 +64,7 @@ Argumentos:
 Patrulla a lo largo de la cinta (en lugar de pose fija), con `demo:=false` y en otra terminal:
 
 ```bash
-ros2 run grupo2_pkg esquivar_cubos_cinta --ros-args -p patrulla_y:="[-0.35, -0.55]" -p periodo_patrulla:=6.0
+ros2 run grupo2_pkg esquivar_cubos_cinta --ros-args -p patrulla_y:="[0.0, -0.15]" -p periodo_patrulla:=6.0
 ```
 
 **No ejecutar en el mismo `ROS_DOMAIN_ID` que otra simulación** (por ejemplo la de la pirámide). Las dos comparten `/feedback/joint_states`, `/control/move_j` e `/ik/desired_pose` y se mueven entre sí. Para usar otro dominio: `export PIRAMIDE_ROS_DOMAIN_ID=77` antes de `source ./entorno_piramide.sh`, en todas las terminales.
@@ -98,16 +98,17 @@ Mientras la CBF corrige el paso, el error a la pose deseada puede crecer. No se 
 ## 5. Validación
 
 - `test/test_cbf_cinta.py`: gradiente frente a diferencias finitas, que un cubo que se acerca obligue a subir y que la barrera no actúe lejos del cubo.
-- Lazo cinemático (cinta en x = −0,34, brazo desde la pose de espera): IK de `ik_nero` + CBF + seguidor exponencial (τ = 0,1 s, 1,2 rad/s), con el servo ideal. Holgura mínima entre las puntas y la cara superior del cubo, primer cubo incluido:
+- Lazo cinemático (cinta centrada en (−0,34, 0), brazo desde la pose de espera): IK de `ik_nero` + CBF + seguidor exponencial (τ = 0,1 s, 1,2 rad/s), con el servo ideal. Holgura mínima entre las puntas y la cara superior del cubo, primer cubo incluido:
 
 | Cinta | Con CBF | Sin CBF |
 | --- | ---: | ---: |
-| 0,04 m/s | +28,1 mm | — |
-| 0,06 m/s | +24,5 mm | −22,3 mm (choque) |
-| 0,10 m/s | +17,4 mm | — |
-| 0,15 m/s | +8,5 mm | — |
+| 0,04 m/s | +24,3 mm | — |
+| 0,06 m/s | +21,5 mm | −22,3 mm (choque) |
+| 0,10 m/s | +15,3 mm | — |
+| 0,15 m/s | +7,4 mm | — |
 
-- Lanzamiento completo en MuJoCo (0,06 m/s, 36 s, cinco cubos): el brazo está en `reached` desde el inicio. Con cada cubo, las puntas suben de 9,2 a ~13,7 cm y vuelven a bajar. Holgura mínima real: **+13,8 mm** con `cbf_anticipacion` = 0,5 s (+8,4 mm con 0,25 s). No hubo `not_converged` ni guardas activadas. Durante la prueba se mide `h < 0` (el brazo entra en la colina, pero no en el cubo) porque el servo va detrás del comando. Con todo el sistema corriendo, MuJoCo va a ~0,4× del tiempo real.
+- Pose de espera: `q ≈ [0, 0,40, 0, 1,80, 0, 0, 0,94]`. Al subir hasta z = 0,25 m queda a ≥ 0,2 rad de los límites articulares, con `σ_min` ≈ 0,16 (la guarda de `ik_nero` actúa con 0,05).
+- Lanzamiento completo en MuJoCo (0,06 m/s, 36 s, primer cubo a los ~5 s): el brazo está en `reached` desde el inicio. Con cada cubo, las puntas suben de 9,2 a ~13,2 cm y vuelven a bajar. Holgura mínima real: **+14,9 mm** con `cbf_anticipacion` = 0,5 s (en la posición anterior de la cinta: +8,4 mm con 0,25 s y +13,8 mm con 0,5 s). No hubo `not_converged` ni guardas activadas. Durante la prueba se mide `h < 0` (el brazo entra en la colina, pero no en el cubo) porque el servo va detrás del comando. Con todo el sistema corriendo, MuJoCo va a ~0,4× del tiempo real.
 
 ## 6. Limitaciones
 

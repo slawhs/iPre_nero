@@ -1,5 +1,6 @@
-<!-- Copia de cinta_piramide_real.xml para la escena CBF: eje de la cinta en x = -0.34
-     (34 cm del centro del brazo en -x). La pirámide sigue usando la original (x = -0.20). -->
+<!-- Copia de cinta_piramide_real.xml para la escena CBF: centro de la cinta en (-0.34, 0):
+     34 cm del centro del brazo en -x y el brazo a la mitad del lado largo.
+     La pirámide sigue usando la original (centro en (-0.20, -0.50)). -->
 <mujoco model="cinta_transportadora_cbf">
   <asset>
     <!-- Materiales con acabado realista (brillo metálico vs goma mate) -->
@@ -13,11 +14,11 @@
 
   <worldbody>
     <!-- Medidas totales exactas: Largo = 0.797m | Ancho = 0.090m | Alto = 0.064m -->
-    <!-- Colocada respecto a base_link: centro en (-0.34, -0.50), girada +90 grados en Z:
+    <!-- Colocada respecto a base_link: centro en (-0.34, 0), girada +90 grados en Z:
          su eje largo (X local) queda a lo largo de +Y del mundo (motor en el extremo cercano). La escena usa
          compiler angle="radian" (nero_arm.xml), por eso los cilindros usan zaxis
          y no euler en grados. -->
-    <body name="base_cinta" pos="-0.34 -0.50 0" euler="0 0 1.5708">
+    <body name="base_cinta" pos="-0.34 0 0" euler="0 0 1.5708">
 
       <!-- 1. PATAS DE GOMA INFERIORES (elevan el chasis 1.0 cm desde Z=0) -->
       <geom name="pata_1" type="box" size="0.015 0.008 0.005" pos=" 0.340  0.032 0.005" material="mat_goma_negra" contype="0" conaffinity="0"/>
