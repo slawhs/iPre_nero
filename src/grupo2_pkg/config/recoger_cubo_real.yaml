@@ -13,9 +13,11 @@
     sensor_y: -0.339            # m, = y_encuentro 0.275 - lectura con el cubo en el punto de agarre 0.594 - medio_cubo 0.02. Medido 2026-12-09
     y_encuentro: 0.275          # m, centro de la pinza (= objetivo_pinch y)
     y_max_medida: 0.215         # m, lecturas mas alla se ignoran (6 cm antes de y_encuentro: el dedo tapa el eco)
-    t_bajada: 0.65              # s, duracion de la bajada (PENDIENTE: en sim con IK real fue 1.25 s)
+    t_bajada: 1.40              # s, duracion real de la bajada en el brazo (medida: "Bajada real: 1.40 s")
     timeout: 45.0               # s, espera maxima por fase. 15 s no alcanza: en el brazo real el sobrevuelo tardo 20.4 s (max_step_joint 0.004)
     margen: 0.10                # s, adelanto extra de la bajada (negativo = bajar mas tarde)
-    adelanto_cierre: 0.0        # s, cerrar antes de llegar abajo (0 = no)
-    retraso_cierre: 1.0         # s, esperar abajo antes de cerrar la pinza (0 = cerrar al llegar)
+    esperar_abajo: true         # baja al punto de agarre antes del cubo y espera abierta; solo se cronometra el cierre
+    latencia_cierre: 0.12       # s, orden de cierre -> dedos cerrados (de los bags: ~0.1-0.15 s)
+    adelanto_cierre: 0.0        # s, (sin esperar_abajo) cerrar antes de llegar abajo
+    retraso_cierre: 0.0         # s, (sin esperar_abajo) esperar abajo antes de cerrar
     altura_levantar: 0.10       # m

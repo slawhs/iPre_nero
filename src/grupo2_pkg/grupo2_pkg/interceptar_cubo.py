@@ -116,6 +116,12 @@ class InterceptarCubo(Node):
             # Cerrar la pinza antes de llegar abajo: segundos de anticipacion respecto de la
             # llegada estimada (error restante / velocidad de bajada). 0 = cerrar al llegar.
             'adelanto_cierre': 0.0,                   # s
+            # Esperar abajo: el brazo baja al punto de agarre ANTES de que llegue el cubo y
+            # espera ahi con la pinza abierta (dedos perpendiculares a la cinta: el cubo pasa
+            # entre ellos). Solo se cronometra el cierre: se ordena latencia_cierre segundos
+            # antes de la llegada estimada. Sin bajada que predecir (t_bajada/margen no se usan).
+            'esperar_abajo': False,
+            'latencia_cierre': 0.12,                  # s, orden de cierre -> dedos cerrados
             # El primer movimiento solo sale desde la pose inicial: el camino de la IK depende
             # de donde parte el brazo (desde otra pose la muneca puede girar hacia un limite).
             'pose_inicial': [0.0, -0.40, 0.0, 2.0, 0.0, 0.0, 0.0],   # rad, joint1..7
@@ -330,11 +336,17 @@ class InterceptarCubo(Node):
                 self.get_logger().info(
                     f'Abriendo pinza a {100 * self.apertura_abierta:.0f} cm y sobrevolando '
                     f'{np.round(self.sobrevuelo, 3)}.')
+                if self.esperar_abajo:
+                    self.enviar_pose(self.objetivo)
+                    self.get_logger().info(
+                        f'Luego baja al punto de agarre {np.round(self.objetivo, 3)} y espera '
+                        f'ahi el cubo con la pinza abierta.')
                 self.cambiar_fase(SOBREVOLAR)
 
         elif self.fase == SOBREVOLAR:
             abierta = self.apertura is not None and self.apertura >= self.umbral_abierto
-            if abierta and self.cerca_de(self.sobrevuelo):
+            espera = self.objetivo if self.esperar_abajo else self.sobrevuelo
+            if abierta and self.cerca_de(espera):
                 self.get_logger().info('En posicion. Midiendo el cubo con el sensor...')
                 self.cambiar_fase(MEDIR)
             elif self.expirado():
@@ -352,6 +364,15 @@ class InterceptarCubo(Node):
                 self.terminar(
                     f'Tarde: el cubo ya paso y_encuentro (y = {self.y_actual():.3f} m) antes de '
                     f'tener el brazo listo.', aviso=True)
+                return
+            if self.esperar_abajo:
+                if restante <= self.latencia_cierre:
+                    self.t_orden_bajada = time.monotonic()
+                    self.get_logger().info(
+                        f'Cerrando: cubo en y = {self.y_actual():.3f} m a {v:.3f} m/s, '
+                        f'llega en {restante:.3f} s (latencia_cierre {self.latencia_cierre:.3f} s).')
+                    self.cambiar_fase(BAJAR)   # la pinza ya esta abajo
+                    self.al_bajar()
                 return
             if restante <= self.t_bajada + self.margen:
                 self.enviar_pose(self.objetivo)

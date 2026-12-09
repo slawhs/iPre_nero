@@ -69,17 +69,15 @@ class RecogerCubo(InterceptarCubo):
         self.cerrar()
 
     def cerrar(self):
-        if self.adelanto_cierre > 0.0 or self.retraso_cierre > 0.0:
-            # Directo al gripper (como waypoint_manager): la cola de waypoint_manager no
-            # ejecutaria el cierre hasta terminar la bajada. El brazo sigue bajando.
-            msg = JointState()
-            msg.header.stamp = self.get_clock().now().to_msg()
-            msg.name = ['gripper']
-            msg.position = [float(self.apertura_cerrada)]
-            self.pub_gripper_directo.publish(msg)
-            self.id_cierre = None
-        else:
-            self.id_cierre = self.enviar_gripper(self.apertura_cerrada)
+        # Siempre directo al gripper (como hace waypoint_manager): por la cola, el cierre
+        # esperaba a que waypoint_manager diera por terminada la bajada (~0.65 s extra en
+        # el brazo real) y el cubo ya habia pasado.
+        msg = JointState()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.name = ['gripper']
+        msg.position = [float(self.apertura_cerrada)]
+        self.pub_gripper_directo.publish(msg)
+        self.id_cierre = None
         self.historial_apertura = []
         self.get_logger().info('Cerrando la pinza...')
         self.cambiar_fase(CERRAR)

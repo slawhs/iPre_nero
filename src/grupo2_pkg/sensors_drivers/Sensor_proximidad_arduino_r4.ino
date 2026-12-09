@@ -16,7 +16,7 @@
 
 const int URTRIG = 5;          // COMP/TRIG
 const int SENSOR_PIN = A0;     // DAC
-const unsigned long PERIODO_MS = 50;   // 20 Hz
+const unsigned long PERIODO_MS = 25;   // 40 Hz
 const float MV_POR_CM = 4.125;
 const float VREF_MV = 5000.0;
 const float ADC_MAX = 16383.0; // 14 bits
