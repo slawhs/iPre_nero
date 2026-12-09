@@ -170,8 +170,23 @@ class MujocoBridge(Node):
                  rate_hz: float, move_j_topic: str = 'control/move_j',
                  joint_speed: float = 0.8, lin_speed: float = 0.1, gravcomp: bool = True,
                  flange_offset=(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0),
-                 flange_zero_identity: bool = False):
+                 flange_zero_identity: bool = False,
+                 servo_scale: float = None, move_j_tau: float = None):
         super().__init__('mujoco_bridge')
+
+        # Respuesta del brazo a move_j. Por defecto (1.0 / 0.1 s) el servo PD del modelo es
+        # blando y el seguidor suaviza ~0.1 s: con ik_nero (objetivo = medido + max_step_joint)
+        # el brazo simulado se arrastra a ~0.01 rad/s, mientras que el firmware real sigue cada
+        # paso en milisegundos. Para que la simulacion responda como el brazo real:
+        #   servo_scale:=400.0  multiplica kp de los joints del brazo (kv por su raiz: mismo
+        #                       amortiguamiento relativo). 2500 ya oscila con dt=2 ms.
+        #   move_j_tau:=0.0     el seguidor de move_j no suaviza (solo limita a joint_speed).
+        if servo_scale is None:
+            servo_scale = float(self.declare_parameter('servo_scale', 1.0).value)
+        if move_j_tau is None:
+            move_j_tau = float(self.declare_parameter('move_j_tau', 0.1).value)
+        self.servo_scale = float(servo_scale)
+        self.move_j_tau = float(move_j_tau)
 
         self.joint_speed = joint_speed  # rad/s (media, norma sobre los 7 joints)
         self.lin_speed = lin_speed      # m/s (media)
@@ -224,6 +239,13 @@ class MujocoBridge(Node):
         if missing:
             raise RuntimeError(f'Faltan joints/actuadores del brazo en el modelo: {missing}')
         self._arm_aid = np.array([self._actuator_ids[n] for n in ARM_JOINTS])
+        if self.servo_scale != 1.0:
+            aid = self._arm_aid
+            self.model.actuator_gainprm[aid, 0] *= self.servo_scale
+            self.model.actuator_biasprm[aid, 1] *= self.servo_scale
+            self.model.actuator_biasprm[aid, 2] *= math.sqrt(self.servo_scale)
+        self.get_logger().info(
+            f'Servo del brazo: kp x{self.servo_scale:g}, seguidor move_j tau={self.move_j_tau:g} s.')
         self._arm_qadr = np.array([self._joint_info[n]['qpos_adr'] for n in ARM_JOINTS])
         self._arm_dadr = np.array([self._joint_info[n]['qvel_adr'] for n in ARM_JOINTS])
         lo, hi = [], []
@@ -379,7 +401,8 @@ class MujocoBridge(Node):
             self.data.ctrl[self._arm_aid] = self._jgoal
             self._jgoal = None
             return
-        step = min(n * (1.0 - math.exp(-dt / 0.1)), self.joint_speed * dt)
+        smooth = n if self.move_j_tau <= 0.0 else n * (1.0 - math.exp(-dt / self.move_j_tau))
+        step = min(smooth, self.joint_speed * dt)
         self.data.ctrl[self._arm_aid] = cur + err / n * step
 
     # --------------------------------------------------------------- cinematica

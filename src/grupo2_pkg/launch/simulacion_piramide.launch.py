@@ -7,6 +7,7 @@ from launch.actions import ExecuteProcess, RegisterEventHandler, TimerAction, Em
 from launch.event_handlers import OnProcessIO, OnProcessExit
 from launch.events import Shutdown
 from launch_ros.actions import Node
+from ament_index_python.packages import get_package_share_directory
 
 
 def workspace():
@@ -28,8 +29,9 @@ def generate_launch_description():
     main = Node(package='nero_ctrl', executable='main_node', name='main_node', output='screen')
     can = Node(package='nero_ctrl', executable='can_module', name='can_module', output='screen')
     ik = Node(package='grupo2_pkg', executable='ik_nero', output='screen',
-              parameters=[{'robot_path': str(scene), 'alpha': 1.0,
-                           'max_step_joint': 0.5, 'max_stall_cycles': 1000}])
+              # Mismos parametros que en el brazo real (config/ik_nero.yaml) y modelo solo-brazo.
+              parameters=[os.path.join(get_package_share_directory('grupo2_pkg'), 'config', 'ik_nero.yaml'),
+                          {'robot_path': str(model / 'scene_nero_arm.xml')}])
     manager = Node(package='grupo2_pkg', executable='waypoint_manager', output='screen')
     start = ExecuteProcess(cmd=['ros2', 'topic', 'pub', '--once', '-w', '1',
                                 '/start_running_nodes', 'std_msgs/msg/Bool', '{data: true}'],

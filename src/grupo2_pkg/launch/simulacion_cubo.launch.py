@@ -25,10 +25,11 @@ La rutina y la cinta arrancan cuando can_module termina la pose inicial. Se reen
 mensaje que can_module puede perderse por una carrera de arranque.
 P2 y P3 incluyen este launch: interceptar_cubo.launch.py y recoger_cubo.launch.py.
 
+ik_nero carga config/ik_nero.yaml, los mismos parametros que en el brazo real.
+
 Ejemplos:
   ros2 launch grupo2_pkg simulacion_cubo.launch.py
   ros2 launch grupo2_pkg simulacion_cubo.launch.py cube_speed:=0.04 rviz:=true
-  ros2 launch grupo2_pkg simulacion_cubo.launch.py max_step_joint:=0.3 alpha:=0.5
   ros2 launch grupo2_pkg simulacion_cubo.launch.py routine:=interceptar_cubo
   ros2 launch grupo2_pkg simulacion_cubo.launch.py hil:=true sensor_port:=/dev/ttyACM0
 """
@@ -138,12 +139,12 @@ def nodos_tras_pose_inicial(context, *args, **kwargs):
             package='grupo2_pkg',
             executable='ik_nero',
             output='screen',
-            parameters=[{
-                'robot_path': ruta_escena(),
-                'alpha': float(arg('alpha')),
-                'max_step_joint': float(arg('max_step_joint')),
-                'max_stall_cycles': int(arg('max_stall_cycles')),
-            }],
+            # Mismos parametros que en el brazo real (config/ik_nero.yaml) y
+            # modelo solo-brazo (misma cinematica que la escena con el cubo).
+            parameters=[
+                os.path.join(get_package_share_directory('grupo2_pkg'), 'config', 'ik_nero.yaml'),
+                {'robot_path': os.path.join(os.path.dirname(ruta_escena()), 'scene_nero_arm.xml')},
+            ],
         ),
         Node(
             package='grupo2_pkg',
@@ -219,9 +220,11 @@ def generate_launch_description():
             'mode': 'sim',
             'scene': ESCENA,
             'rviz': LaunchConfiguration('rviz'),
+            # servo_scale/move_j_tau: el brazo simulado sigue move_j como el real
+            # (ver MujocoBridge en agx_arm_description/scripts/mujoco_viewer.py).
             'bridge_args': PythonExpression([
-                "'-p proximity.topic:=proximity_sim' if '",
-                LaunchConfiguration('hil'), "' == 'true' else ''"]),
+                "'-p servo_scale:=400.0 -p move_j_tau:=0.0' + (' -p proximity.topic:=proximity_sim' if '",
+                LaunchConfiguration('hil'), "' == 'true' else '')"]),
         }.items(),
     )
 
@@ -230,12 +233,6 @@ def generate_launch_description():
                               description='Lanzar RViz2 junto a MuJoCo'),
         DeclareLaunchArgument('routine', default_value='none',
                               description='Rutina de grupo2_pkg que envia waypoints ("none" = ninguna)'),
-        DeclareLaunchArgument('alpha', default_value='1.0',
-                              description='ik_nero: ganancia del paso de Newton (valor de simulacion)'),
-        DeclareLaunchArgument('max_step_joint', default_value='0.5',
-                              description='ik_nero: paso articular maximo por ciclo, en rad (valor de simulacion)'),
-        DeclareLaunchArgument('max_stall_cycles', default_value='1000',
-                              description='ik_nero: ciclos sin mejorar para declarar not_converged (1000 = 5 s a 200 Hz)'),
         DeclareLaunchArgument('cube', default_value='true', choices=['true', 'false'],
                               description='Cinta automatica (false si la rutina mueve el cubo)'),
         DeclareLaunchArgument('cube_speed', default_value='0.08',

@@ -21,7 +21,8 @@ RECOGIDA = np.array([-0.35, -0.16, 0.0255])
 class PiramideBridge(MujocoBridge):
     def __init__(self, scene):
         super().__init__(scene, 'control/joint_states', 'feedback/joint_states',
-                         200.0, gravcomp=False)
+                         200.0, gravcomp=False,
+                         servo_scale=400.0, move_j_tau=0.0)  # responde a move_j como el brazo real
         self.next_cube = 2  # El primero ya esta en la mesa.
         self.cube_ids = []
         self.cube_joints = []

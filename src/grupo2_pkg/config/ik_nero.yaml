@@ -1,0 +1,17 @@
+# Parametros de ik_nero: UNICA fuente para simulacion y brazo real.
+# Las launch de simulacion cargan este archivo tal cual, para que MuJoCo pruebe
+# exactamente la configuracion que corre en el Nero real. No sobreescribir
+# estos valores en las launch: si hay que cambiarlos, cambiarlos aqui.
+# robot_path lo pone la launch (ruta absoluta a scene_nero_arm.xml: solo el
+# brazo, misma cinematica que nero_arm_piramide.xml).
+/**:
+  ros__parameters:
+    alpha: 0.1                  # ganancia del paso de IK
+    max_step_joint: 0.004       # rad por ciclo (200 Hz -> 0.8 rad/s max)
+    waypoint_timeout: 0.3       # s sin /ik/desired_pose antes de frenar
+    error_pos_th: 0.004         # m
+    error_rot_th: 0.02          # rad
+    max_stall_cycles: 400       # ciclos sin mejorar -> not_converged (2 s)
+    stall_th: 0.01
+    min_singular_value: 0.05
+    joint_limit_margin: 0.05    # rad

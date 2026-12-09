@@ -22,10 +22,16 @@ Y_FIN = -0.153  # limite del centro del cubo en la banda plana
 VELOCIDAD = 0.04              # m/s, empezar lento; calibrar antes de subir a 0.08
 
 
+# Respuesta a move_j como el brazo real (ver MujocoBridge): servo rigido y sin suavizado.
+SERVO_REAL = 400.0
+TAU_REAL = 0.0
+
+
 class CintaPiramideBridge(MujocoBridge):
     def __init__(self, scene, velocidad):
         super().__init__(scene, 'control/joint_states', 'feedback/joint_states',
-                         200.0, gravcomp=False)
+                         200.0, gravcomp=False,
+                         servo_scale=SERVO_REAL, move_j_tau=TAU_REAL)
         self.velocidad = velocidad
         self.declare_parameter('velocidad_brazo', float(self.joint_speed))
         self.add_on_set_parameters_callback(self.velocidad_cb)
