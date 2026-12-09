@@ -37,6 +37,8 @@ setup(
             'ik_nero = grupo2_pkg.ik_nero:main',
             'armar_piramide = grupo2_pkg.armar_piramide:main',
             'armar_piramide_cinta = grupo2_pkg.armar_piramide_cinta:main',
+            'ik_nero_cbf = grupo2_pkg.ik_nero_cbf:main',
+            'esquivar_cubos_cinta = grupo2_pkg.esquivar_cubos_cinta:main',
         ],
     },
 )

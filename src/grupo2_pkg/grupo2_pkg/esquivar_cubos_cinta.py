@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Demo de la CBF: la pinza espera baja sobre la cinta y pasa por arriba de los cubos.
+
+Publica directamente /ik/desired_pose a 20 Hz (como el latido de
+waypoint_manager, pero sin terminar al llegar), para que ik_nero_cbf siga
+activo todo el tiempo y pueda levantar el brazo cuando se acerca un cubo.
+
+La pose de espera deja las puntas de los dedos por debajo de la cara superior
+de los cubos: sin la CBF, cada cubo chocaría con la pinza.
+
+Parámetros:
+  x, y, z          pose del pinch_site en base_link (m). Por defecto sobre el
+                   eje de la cinta, en el punto de recogida de la pirámide.
+  patrulla_y       lista de Y (m) que se recorren en orden, cambiando cada
+                   periodo_patrulla s. Vacía = pose fija.
+  periodo_patrulla s en cada punto de la patrulla.
+
+No usa waypoint_manager: no lanzar otra rutina que publique /ik/desired_pose.
+/commands/estop detiene la publicación (ik_nero frena por timeout).
+"""
+
+import math
+
+import rclpy
+from geometry_msgs.msg import PoseStamped
+from grupo2_interfaces.msg import IKState
+from rclpy.node import Node
+from std_msgs.msg import Empty
+
+# Mismo marco y orientación que la recogida de armar_piramide_cinta.py.
+CINTA_X = -0.20
+Y_ESPERA = -0.35
+# Pinch a 13 cm: las puntas quedan a ~9.2 cm, por debajo de la cara
+# superior del cubo (6.4 cm de banda + 5 cm de cubo = 11.4 cm).
+Z_ESPERA = 0.13
+# Primero se llega a esta altura (la de tránsito de la pirámide) y luego se baja.
+Z_TRANSITO = 0.23
+Q_PINZA_ABAJO = (0.0, math.sqrt(0.5), 0.0, math.sqrt(0.5))
+
+
+class EsquivarCubosCinta(Node):
+    def __init__(self):
+        super().__init__('esquivar_cubos_cinta')
+        self.x = float(self.declare_parameter('x', CINTA_X).value)
+        self.y = float(self.declare_parameter('y', Y_ESPERA).value)
+        self.z = float(self.declare_parameter('z', Z_ESPERA).value)
+        self.patrulla = [float(v) for v in self.declare_parameter('patrulla_y', [0.0]).value]
+        if self.patrulla == [0.0]:   # ROS no admite listas vacías sin tipo
+            self.patrulla = []
+        self.periodo = float(self.declare_parameter('periodo_patrulla', 8.0).value)
+        if not all(map(math.isfinite, (self.x, self.y, self.z, *self.patrulla))) or self.periodo <= 0:
+            raise ValueError('Parametros de pose o patrulla invalidos')
+
+        self.pub = self.create_publisher(PoseStamped, '/ik/desired_pose', 10)
+        self.create_subscription(IKState, '/ik/state', self.ik_cb, 10)
+        self.create_subscription(Empty, '/commands/estop', self.estop_cb, 10)
+        self.detenido = False
+        self.estado = None
+        self.en_transito = True
+        self.indice = 0
+        self.t_cambio = self.get_clock().now()
+        self.create_timer(0.05, self.latido)
+        destino = f'patrulla en y={self.patrulla} cada {self.periodo:.1f} s' if self.patrulla \
+            else f'pose fija ({self.x:.3f}, {self.y:.3f}, {self.z:.3f})'
+        self.get_logger().info(f'Esperando cubos sobre la cinta: {destino}. Ctrl+C para terminar.')
+
+    def ik_cb(self, msg):
+        if msg.state != self.estado:
+            self.get_logger().info(f'ik: {msg.state} (error {1000 * msg.error_pos:.1f} mm)')
+            self.estado = msg.state
+        if (self.en_transito and msg.state == IKState.STATE_REACHED
+                and abs(msg.target.position.z - Z_TRANSITO) < 1e-6):
+            self.en_transito = False
+            self.get_logger().info('Altura de transito alcanzada: bajando a la pose de espera.')
+
+    def estop_cb(self, _msg):
+        if not self.detenido:
+            self.get_logger().error('E-STOP: se deja de publicar la pose deseada.')
+        self.detenido = True
+
+    def y_actual(self):
+        if not self.patrulla:
+            return self.y
+        ahora = self.get_clock().now()
+        if (ahora - self.t_cambio).nanoseconds * 1e-9 >= self.periodo:
+            self.indice = (self.indice + 1) % len(self.patrulla)
+            self.t_cambio = ahora
+            self.get_logger().info(f'Patrulla: y={self.patrulla[self.indice]:.3f}')
+        return self.patrulla[self.indice]
+
+    def latido(self):
+        if self.detenido:
+            return
+        msg = PoseStamped()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = 'base_link'
+        msg.pose.position.x = self.x
+        msg.pose.position.y = self.y_actual()
+        msg.pose.position.z = Z_TRANSITO if self.en_transito else self.z
+        (msg.pose.orientation.x, msg.pose.orientation.y,
+         msg.pose.orientation.z, msg.pose.orientation.w) = Q_PINZA_ABAJO
+        self.pub.publish(msg)
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = EsquivarCubosCinta()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
