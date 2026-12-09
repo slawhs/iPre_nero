@@ -1,0 +1,14 @@
+# recoger_cubo en el brazo real (recoger_cubo_real.launch.py).
+# Valores iniciales = los de simulacion (recoger_cubo.py / interceptar_cubo.py).
+# PENDIENTE: medir en el montaje real y corregir aqui. Marco: base_link.
+/**:
+  ros__parameters:
+    objetivo_pinch: [-0.5563, 0.0, 0.1239]                   # m, pose de la pinza al agarrar (PENDIENTE)
+    orientacion_pinch: [0.348125, 0.624359, -0.597027, 0.364065]  # x, y, z, w
+    altura_sobrevuelo: 0.08     # m sobre objetivo_pinch mientras mide
+    sensor_y: -0.90             # m, posicion del sensor sobre la cinta (PENDIENTE)
+    y_encuentro: 0.0            # m, centro de la pinza
+    y_max_medida: -0.06         # m, lecturas mas alla se ignoran
+    t_bajada: 0.65              # s, duracion de la bajada (PENDIENTE: en sim con IK real fue 1.25 s)
+    margen: 0.1                 # s, adelanto extra
+    altura_levantar: 0.10       # m

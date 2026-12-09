@@ -1,0 +1,18 @@
+# armar_piramide_cinta en el brazo real (armar_piramide_real.launch.py).
+# Valores iniciales = los validados en MuJoCo (armar_piramide_cinta.py).
+# PENDIENTE: medir en el montaje real y corregir aqui. Marco: base_link.
+# Las posiciones de la piramide siguen en armar_piramide.py.
+/**:
+  ros__parameters:
+    simular_cinta: false        # real: sin carga automatica ni velocidades de MuJoCo
+    cinta_x: -0.20              # m, eje de la cinta (PENDIENTE)
+    cinta_z: 0.064              # m, altura de la banda (PENDIENTE)
+    sensor_y: -0.9885           # m, posicion del sensor (PENDIENTE)
+    y_encuentro: -0.35          # m, punto fijo de recogida
+    y_max_medida: -0.39         # m, 4 cm antes del encuentro
+    altura_sobrevuelo: 0.050    # m
+    t_bajada: 3.0               # s, tiempo estimado de bajada (PENDIENTE: medir en el brazo)
+    margen: 0.30                # s
+    primer_cubo: 1
+    ultimo_cubo: 6
+    pausa_entre_cubos: true     # espera /piramide/continuar antes de cada cubo
