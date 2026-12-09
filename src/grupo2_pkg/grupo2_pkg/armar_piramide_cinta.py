@@ -15,7 +15,7 @@ from sensor_msgs.msg import Range
 from std_msgs.msg import UInt8
 from rcl_interfaces.srv import SetParameters
 from rclpy.parameter import Parameter
-from grupo2_pkg.interceptar_cubo import InterceptarCubo
+from grupo2_pkg.interceptar_cubo import InterceptarCubo, suscritos
 from grupo2_pkg import armar_piramide as pir
 
 # ============================================================
@@ -218,9 +218,11 @@ class ArmarPiramideCinta(pir.ArmarPiramide):
 
     def run(self):
         self.get_logger().info('Esperando waypoint_manager, ik_nero y feedback...')
-        self.esperar(lambda: self.feedback_ok() and self.pub_wp.get_subscription_count() > 0
-                     and self.pub_cancel.get_subscription_count() > 0
-                     and self.pub_stop.get_subscription_count() >= 2,
+        # Por nombre de nodo: el ros2 bag record de la rutina tambien cuenta como suscriptor.
+        self.esperar(lambda: self.feedback_ok()
+                     and suscritos(self, '/commands/waypoints', 'waypoint_manager')
+                     and suscritos(self, '/commands/cancel_waypoint', 'waypoint_manager')
+                     and suscritos(self, '/commands/estop', 'waypoint_manager', 'ik_nero'),
                      30.0, 'arranque', vigilar=False)
         if self.simular_cinta and not self.solo_movimientos and self.primero != 1:
             raise ValueError('La escena nueva comienza con el cubo 1; reiniciar simulacion')

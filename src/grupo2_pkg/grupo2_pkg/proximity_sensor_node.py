@@ -10,7 +10,7 @@ class ProximitySerialNode(Node):
     def __init__(self):
         super().__init__('proximity_serial_node')
 
-        self.declare_parameter('port', '/dev/ttyUSB0')
+        self.declare_parameter('port', '/dev/ttyACM0')  # Arduino UNO R4 WiFi
         self.declare_parameter('baud', 115200)
         self.declare_parameter('topic', 'proximity')
         self.declare_parameter('frame_id', 'proximity_link')

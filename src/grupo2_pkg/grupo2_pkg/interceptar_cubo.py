@@ -31,6 +31,17 @@ from grupo2_interfaces.msg import IKState, Waypoint
 from rclpy.node import Node
 from rclpy.time import Time
 from sensor_msgs.msg import JointState, Range
+
+
+def suscritos(node, topic, *nombres):
+    """True si los nodos `nombres` ya estan suscritos a `topic`.
+
+    No basta con get_subscription_count() > 0: el ros2 bag record que lanzan las
+    rutinas tambien cuenta como suscriptor, y los waypoints se publican una sola
+    vez (VOLATILE), asi que se perderian si waypoint_manager aun no se descubrio.
+    """
+    presentes = {info.node_name for info in node.get_subscriptions_info_by_topic(topic)}
+    return all(nombre in presentes for nombre in nombres)
 from std_msgs.msg import UInt16
 
 
@@ -63,9 +74,12 @@ class InterceptarCubo(Node):
 
         self.ik_state = None           # ultimo IKState de ik_nero
         self.apertura = None
+        self.q_brazo = None            # joint1..7 medidas
+        self.aviso_pose_inicial = False
         self.muestras = deque()        # (t, y_cubo) de las lecturas validas
         self.estimacion = None         # (y, v, t) del ultimo ajuste
         self.t_orden_bajada = None
+        self.hist_bajada = deque()     # (t, error_pos) durante la bajada
 
         self.get_logger().info(
             f'Encuentro en y = {self.y_int:.3f} m. Bajada de {self.altura:.2f} m, '
@@ -80,6 +94,10 @@ class InterceptarCubo(Node):
             'waypoint_topic': '/commands/waypoints',
             'objetivo_pinch': list(OBJETIVO_PINCH),    # m, pose de bajada
             'orientacion_pinch': list(Q_PINCH),       # x, y, z, w
+            # Orientacion intermedia para llegar al sobrevuelo (x, y, z, w). Ceros = sin paso
+            # intermedio. Sirve cuando ir directo a orientacion_pinch puede girar la muneca
+            # hacia un limite articular (p. ej. pinza girada -90: joint7 cerca de -1.571).
+            'orientacion_aproximacion': [0.0, 0.0, 0.0, 0.0],
             'altura_sobrevuelo': 0.08,                # m sobre el objetivo
             'sensor_y': -0.90,                        # m, posicion del sensor en Y
             'medio_cubo': 0.02,                       # m, del frente al centro del cubo
@@ -94,6 +112,14 @@ class InterceptarCubo(Node):
             'apertura_abierta': 0.10,                 # m
             'umbral_abierto': 0.085,                  # m
             'tol_pos': 0.015,                         # m
+            'tol_rot': 0.05,                          # rad, error de orientacion para dar por llegado
+            # Cerrar la pinza antes de llegar abajo: segundos de anticipacion respecto de la
+            # llegada estimada (error restante / velocidad de bajada). 0 = cerrar al llegar.
+            'adelanto_cierre': 0.0,                   # s
+            # El primer movimiento solo sale desde la pose inicial: el camino de la IK depende
+            # de donde parte el brazo (desde otra pose la muneca puede girar hacia un limite).
+            'pose_inicial': [0.0, -0.40, 0.0, 2.0, 0.0, 0.0, 0.0],   # rad, joint1..7
+            'tol_pose_inicial': 0.05,                 # rad, por articulacion
             'timeout': 15.0,                          # s
             'margen_pasado': 0.05,                    # m tras y_int para darlo por perdido
             't_quieto': 1.0,                          # s quieto para darlo por interceptado
@@ -125,12 +151,45 @@ class InterceptarCubo(Node):
 
     def ik_state_cb(self, msg):
         self.ik_state = msg
+        if self.fase == BAJAR and self.adelanto_cierre > 0.0:
+            self.vigilar_cierre_anticipado(msg)
+
+    def vigilar_cierre_anticipado(self, msg):
+        """Durante la bajada (a 200 Hz, con /ik/state): si la llegada estimada esta a menos de
+        adelanto_cierre segundos, pasa a la siguiente fase sin esperar a estar abajo."""
+        t = msg.target.position
+        if math.dist((t.x, t.y, t.z), self.objetivo) > 1e-6 or not math.isfinite(msg.error_pos):
+            return
+        ahora = time.monotonic()
+        self.hist_bajada.append((ahora, msg.error_pos))
+        while self.hist_bajada and ahora - self.hist_bajada[0][0] > 0.10:
+            self.hist_bajada.popleft()
+        if len(self.hist_bajada) < 5 or ahora - self.hist_bajada[0][0] < 0.05:
+            return
+        (t0, e0), (t1, e1) = self.hist_bajada[0], self.hist_bajada[-1]
+        v = (e0 - e1) / (t1 - t0)          # m/s con que se acorta el error
+        if v <= 1e-3:
+            return
+        restante = e1 / v
+        if restante <= self.adelanto_cierre:
+            bajada = ahora - self.t_orden_bajada
+            self.get_logger().info(
+                f'Cierre anticipado: faltan {1000 * e1:.0f} mm (~{restante:.2f} s) para llegar abajo, '
+                f'{bajada:.2f} s desde la orden de bajada.')
+            self.al_bajar()
 
     def joint_states_cb(self, msg):
         if 'gripper' in msg.name:
             i = msg.name.index('gripper')
             if i < len(msg.position):
                 self.apertura = float(msg.position[i])
+        nombres = [f'joint{k}' for k in range(1, 8)]
+        if all(n in msg.name and msg.name.index(n) < len(msg.position) for n in nombres):
+            self.q_brazo = [float(msg.position[msg.name.index(n)]) for n in nombres]
+
+    def en_pose_inicial(self):
+        return self.q_brazo is not None and max(
+            abs(q - q0) for q, q0 in zip(self.q_brazo, self.pose_inicial)) < self.tol_pose_inicial
 
     def proximity_cb(self, msg):
         if not (msg.min_range < msg.range < msg.max_range):
@@ -183,12 +242,13 @@ class InterceptarCubo(Node):
         msg.command = comando
         return msg
 
-    def enviar_pose(self, pos):
-        """Encola un movimiento del pinch_site a pos; devuelve su id."""
+    def enviar_pose(self, pos, ori=None):
+        """Encola un movimiento del pinch_site a pos (orientacion_pinch salvo otra); devuelve su id."""
         msg = self.nuevo_waypoint(Waypoint.COMMAND_MOVE)
         msg.pose.position.x, msg.pose.position.y, msg.pose.position.z = map(float, pos)
         (msg.pose.orientation.x, msg.pose.orientation.y,
-         msg.pose.orientation.z, msg.pose.orientation.w) = map(float, self.orientacion_pinch)
+         msg.pose.orientation.z, msg.pose.orientation.w) = map(
+            float, self.orientacion_pinch if ori is None else ori)
         self.pub_waypoint.publish(msg)
         return msg.id
 
@@ -214,18 +274,23 @@ class InterceptarCubo(Node):
     def expirado(self):
         return time.monotonic() - self.t0 > self.timeout
 
-    def cerca_de(self, objetivo):
-        """True si ik_nero va hacia `objetivo` y ya esta a menos de tol_pos de el."""
+    def cerca_de(self, objetivo, ori=None):
+        """True si ik_nero va hacia `objetivo` con orientacion `ori` (orientacion_pinch por
+        defecto) y ya esta a menos de tol_pos y tol_rot de esa pose."""
         if self.ik_state is None:
             return False
 
         t = self.ik_state.target
         objetivo_ik = (t.position.x, t.position.y, t.position.z)
+        q_ik = np.array([t.orientation.x, t.orientation.y, t.orientation.z, t.orientation.w])
+        q = np.array(self.orientacion_pinch if ori is None else ori, dtype=float)
 
         if math.dist(objetivo_ik, objetivo) > 1e-6:
             return False  # el estado corresponde a otra pose
+        if abs(float(np.dot(q_ik, q))) < 0.9999 * np.linalg.norm(q_ik) * np.linalg.norm(q):
+            return False  # misma posicion, otra orientacion (p. ej. el paso intermedio)
 
-        return self.ik_state.error_pos < self.tol_pos
+        return self.ik_state.error_pos < self.tol_pos and self.ik_state.error_rot < self.tol_rot
 
     def al_bajar(self):
         """Siguiente fase con la pinza abajo."""
@@ -237,10 +302,30 @@ class InterceptarCubo(Node):
 
     def rutina_cb(self):
         if self.fase == ESPERA:
-            if (self.ik_state is not None
-                    and self.pub_waypoint.get_subscription_count() > 0
-                    and self.pub_cancelar.get_subscription_count() > 0):
+            listo = (self.ik_state is not None
+                     and suscritos(self, self.waypoint_topic, 'waypoint_manager')
+                     and suscritos(self, '/commands/cancel_waypoint', 'waypoint_manager'))
+            if listo and not self.en_pose_inicial():
+                if not self.aviso_pose_inicial:
+                    self.get_logger().warn(
+                        'Esperando que el brazo este en la pose inicial '
+                        f'{self.pose_inicial} antes del primer movimiento (no se mueve nada).')
+                    self.aviso_pose_inicial = True
+                listo = False
+            if not listo:
+                self.listo_desde = None
+                return
+            # 1 s de margen para que waypoint_manager tambien empareje este publicador
+            if getattr(self, 'listo_desde', None) is None:
+                self.listo_desde = time.monotonic()
+            if time.monotonic() - self.listo_desde >= 1.0:
                 self.enviar_gripper(self.apertura_abierta)
+                if np.linalg.norm(self.orientacion_aproximacion) > 0.5:
+                    # Primero al sobrevuelo con la orientacion intermedia, luego girar ahi mismo
+                    self.enviar_pose(self.sobrevuelo, self.orientacion_aproximacion)
+                    self.get_logger().info(
+                        f'Aproximacion con orientacion intermedia '
+                        f'{np.round(self.orientacion_aproximacion, 4).tolist()}.')
                 self.enviar_pose(self.sobrevuelo)
                 self.get_logger().info(
                     f'Abriendo pinza a {100 * self.apertura_abierta:.0f} cm y sobrevolando '
@@ -271,6 +356,7 @@ class InterceptarCubo(Node):
             if restante <= self.t_bajada + self.margen:
                 self.enviar_pose(self.objetivo)
                 self.t_orden_bajada = time.monotonic()
+                self.hist_bajada.clear()
                 self.get_logger().info(
                     f'Bajando: cubo en y = {self.y_actual():.3f} m a {v:.3f} m/s, '
                     f'llega en {restante:.2f} s.')

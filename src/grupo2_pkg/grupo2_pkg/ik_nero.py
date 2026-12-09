@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from geometry_msgs.msg import PoseStamped
@@ -8,7 +9,9 @@ from std_msgs.msg import Empty
 from grupo2_interfaces.msg import IKState
 
 import mujoco
+import os
 import time
+from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation
 
@@ -42,9 +45,12 @@ class IK_Nero(Node):
         self.get_logger().info("Nodo IK iniciado")
 
     def setup_parameters(self):
-        self.declare_parameter("robot_path", "scene_nero_cubo.xml")
+        # Modelo para la cinematica. Por defecto solo el brazo (misma cinematica que el real).
+        # Acepta ruta absoluta o un nombre de archivo, que se busca en NERO_MUJOCO_DIR y en
+        # src/mujoco/agilex_arm/agilex_nero subiendo desde este archivo.
+        self.declare_parameter("robot_path", "scene_nero_arm.xml")
         self.declare_parameter("alpha", 0.1)
-        self.declare_parameter("max_step_joint", 0.004)
+        self.declare_parameter("max_step_joint", 0.016)
         self.declare_parameter("waypoint_timeout", 0.3)      # s sin /ik/desired_pose para detener el brazo (el manager publica a 20 Hz)
         self.declare_parameter("error_pos_th", 0.004)       # m, igual que waypoint_manager
         self.declare_parameter("error_rot_th", 0.02)        # rad
@@ -53,7 +59,7 @@ class IK_Nero(Node):
         self.declare_parameter("min_singular_value", 0.05)   # por debajo de este sigma_min de la Jacobiana se cancela el movimiento (0.05 ~ codo a 25° de quedar recto)
         self.declare_parameter("joint_limit_margin", 0.05)   # rad antes del límite articular desde donde se cancela un paso que empuja hacia él
 
-        self.robot_scene = self.get_parameter("robot_path").value
+        self.robot_scene = resolve_model_path(self.get_parameter("robot_path").value)
         self.alpha = self.get_parameter("alpha").value
         self.max_step_joint = self.get_parameter("max_step_joint").value
         self.waypoint_timeout = self.get_parameter("waypoint_timeout").value
@@ -65,6 +71,7 @@ class IK_Nero(Node):
         self.joint_limit_margin = self.get_parameter("joint_limit_margin").value
 
     def init_simulation(self):
+        self.get_logger().info(f"Modelo IK: {self.robot_scene}")
         self.model = mujoco.MjModel.from_xml_path(self.robot_scene)
         self.data = mujoco.MjData(self.model)
 
@@ -345,11 +352,38 @@ class IK_Nero(Node):
         self.publish_control_joints(step)
 
 
+MODEL_SUBDIR = os.path.join("mujoco", "agilex_arm", "agilex_nero")
+
+
+def resolve_model_path(path):
+    """Ruta absoluta al modelo MuJoCo: tal cual si existe, si no se busca por nombre."""
+    if os.path.isfile(os.path.expanduser(path)):
+        return os.path.abspath(os.path.expanduser(path))
+    folders = []
+    if os.environ.get("NERO_MUJOCO_DIR"):
+        folders.append(os.path.expanduser(os.environ["NERO_MUJOCO_DIR"]))
+    for parent in Path(__file__).resolve().parents:   # symlink-install: apunta a src/
+        folders.append(str(parent / MODEL_SUBDIR))
+        folders.append(str(parent / "src" / MODEL_SUBDIR))
+    for folder in folders:
+        candidate = os.path.join(folder, os.path.basename(path))
+        if os.path.isfile(candidate):
+            return candidate
+    raise FileNotFoundError(f"No se encontro el modelo '{path}'. Define NERO_MUJOCO_DIR o pasa "
+                            f"-p robot_path:=/ruta/absoluta.xml. Carpetas probadas: {folders[:4]}...")
+
+
 def main(args=None):
     rclpy.init(args=args)
     ik_node = IK_Nero()
-    rclpy.spin(ik_node)
-    rclpy.shutdown()
+    try:
+        rclpy.spin(ik_node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass  # Ctrl-C: salida limpia, sin traceback
+    finally:
+        ik_node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 if __name__ == "__main__":
     main()

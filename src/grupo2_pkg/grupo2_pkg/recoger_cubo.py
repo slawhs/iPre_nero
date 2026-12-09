@@ -26,7 +26,10 @@ import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException
 
-from grupo2_pkg.interceptar_cubo import FIN, InterceptarCubo
+from grupo2_pkg.interceptar_cubo import BAJAR, FIN, InterceptarCubo
+from sensor_msgs.msg import JointState
+
+ESPERAR_CIERRE = 'esperar_cierre'
 
 CERRAR = 'cerrar'
 LEVANTAR = 'levantar'
@@ -48,14 +51,35 @@ class RecogerCubo(InterceptarCubo):
             'estable': 0.005,             # m, variacion maxima de apertura en t_estable
             't_estable': 0.5,             # s
             'altura_levantar': 0.10,      # m
+            'retraso_cierre': 0.0,        # s, espera abajo antes de cerrar (0 = cerrar al llegar)
         }
         for k, v in p.items():
             setattr(self, k, self.declare_parameter(k, v).value)
         self.levantado = self.objetivo + np.array([0.0, 0.0, self.altura_levantar])
+        self.pub_gripper_directo = self.create_publisher(JointState, '/control/joint_states', 10)
         self.historial_apertura = []
 
     def al_bajar(self):
-        self.id_cierre = self.enviar_gripper(self.apertura_cerrada)
+        if self.fase != BAJAR:
+            return  # ya se ordeno el cierre (anticipado o al llegar)
+        if self.retraso_cierre > 0.0:
+            self.get_logger().info(f'Pinza abajo: cierro en {self.retraso_cierre:.2f} s.')
+            self.cambiar_fase(ESPERAR_CIERRE)  # t0 = llegada abajo
+            return
+        self.cerrar()
+
+    def cerrar(self):
+        if self.adelanto_cierre > 0.0 or self.retraso_cierre > 0.0:
+            # Directo al gripper (como waypoint_manager): la cola de waypoint_manager no
+            # ejecutaria el cierre hasta terminar la bajada. El brazo sigue bajando.
+            msg = JointState()
+            msg.header.stamp = self.get_clock().now().to_msg()
+            msg.name = ['gripper']
+            msg.position = [float(self.apertura_cerrada)]
+            self.pub_gripper_directo.publish(msg)
+            self.id_cierre = None
+        else:
+            self.id_cierre = self.enviar_gripper(self.apertura_cerrada)
         self.historial_apertura = []
         self.get_logger().info('Cerrando la pinza...')
         self.cambiar_fase(CERRAR)
@@ -72,6 +96,11 @@ class RecogerCubo(InterceptarCubo):
         return max(aperturas) - min(aperturas) < self.estable
 
     def rutina_cb(self):
+        if self.fase == ESPERAR_CIERRE:
+            if time.monotonic() - self.t0 >= self.retraso_cierre:
+                self.cerrar()
+            return
+
         if self.fase == CERRAR:
             if self.apertura is None:
                 return
@@ -82,7 +111,8 @@ class RecogerCubo(InterceptarCubo):
             elif self.agarre_estable() and self.apertura <= self.ancho_max:
                 self.get_logger().info(
                     f'Cubo agarrado (apertura {100 * self.apertura:.1f} cm). Levantando...')
-                self.cancelar(self.id_cierre)
+                if self.id_cierre is not None:
+                    self.cancelar(self.id_cierre)
                 self.enviar_pose(self.levantado)
                 self.cambiar_fase(LEVANTAR)
             elif self.expirado():

@@ -3,12 +3,19 @@
 # PENDIENTE: medir en el montaje real y corregir aqui. Marco: base_link.
 /**:
   ros__parameters:
-    objetivo_pinch: [-0.5563, 0.0, 0.1239]                   # m, pose de la pinza al agarrar (PENDIENTE)
-    orientacion_pinch: [0.348125, 0.624359, -0.597027, 0.364065]  # x, y, z, w
+    objetivo_pinch: [-0.34, 0.275, 0.10]                     # m, pinza al agarrar (ajustado en el brazo real: x -0.25 -> -0.29 -> -0.34, z = 0.10).
+                                                             #    Dedos perpendiculares a la cinta (a lo largo de x) solo alcanzan con |y| >= ~0.2:
+                                                             #    en y = 0 joint6 llega al limite. Sim: sobrevuelo 0.18 / agarre 0.10 / levantar 0.20 OK.
+    orientacion_pinch: [0.707107, 0.0, -0.707107, 0.0]      # x, y, z, w: pinza vertical girada 180 en z, dedos a lo largo de x.
+                                                             #    En +y solo alcanza esta (margen 0.28 rad); sin girar (Q_CINTA) joint6 llega al limite.
+    orientacion_aproximacion: [0.0, 0.0, 0.0, 0.0]          # sin paso intermedio: directo desde la pose inicial (4/4 en sim)
     altura_sobrevuelo: 0.08     # m sobre objetivo_pinch mientras mide
-    sensor_y: -0.90             # m, posicion del sensor sobre la cinta (PENDIENTE)
-    y_encuentro: 0.0            # m, centro de la pinza
-    y_max_medida: -0.06         # m, lecturas mas alla se ignoran
+    sensor_y: -0.339            # m, = y_encuentro 0.275 - lectura con el cubo en el punto de agarre 0.594 - medio_cubo 0.02. Medido 2026-12-09
+    y_encuentro: 0.275          # m, centro de la pinza (= objetivo_pinch y)
+    y_max_medida: 0.215         # m, lecturas mas alla se ignoran (6 cm antes de y_encuentro: el dedo tapa el eco)
     t_bajada: 0.65              # s, duracion de la bajada (PENDIENTE: en sim con IK real fue 1.25 s)
-    margen: 0.1                 # s, adelanto extra
+    timeout: 45.0               # s, espera maxima por fase. 15 s no alcanza: en el brazo real el sobrevuelo tardo 20.4 s (max_step_joint 0.004)
+    margen: 0.10                # s, adelanto extra de la bajada (negativo = bajar mas tarde)
+    adelanto_cierre: 0.0        # s, cerrar antes de llegar abajo (0 = no)
+    retraso_cierre: 1.0         # s, esperar abajo antes de cerrar la pinza (0 = cerrar al llegar)
     altura_levantar: 0.10       # m
