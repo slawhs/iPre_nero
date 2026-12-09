@@ -39,6 +39,7 @@ setup(
             'armar_piramide_cinta = grupo2_pkg.armar_piramide_cinta:main',
             'ik_nero_cbf = grupo2_pkg.ik_nero_cbf:main',
             'esquivar_cubos_cinta = grupo2_pkg.esquivar_cubos_cinta:main',
+            'estimador_cubos_sensor = grupo2_pkg.estimador_cubos_sensor:main',
         ],
     },
 )

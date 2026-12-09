@@ -49,7 +49,7 @@ class IK_Nero_CBF(IK_Nero):
         super().__init__()
 
         self.declare_parameter('cbf_enable', True)
-        self.declare_parameter('cbf_altura', 0.075)          # m sobre el centro del cubo (cubo de 5 cm: 5 cm libres sobre su cara superior)
+        self.declare_parameter('cbf_altura', 0.1)          # m sobre el centro del cubo (cubo de 5 cm: 5 cm libres sobre su cara superior)
         self.declare_parameter('cbf_sigma', 0.06)            # m, ancho de la colina
         self.declare_parameter('cbf_gamma', 5.0)             # 1/s, qué tan rápido se deja acercar a la frontera
         self.declare_parameter('cbf_tau', 0.1)               # s, constante del seguidor de move_j (paso -> velocidad)

@@ -48,6 +48,7 @@ El lanzamiento inicia:
 | --- | --- |
 | `mujoco_cbf_cinta.py` | Pone el brazo con el pinch sobre el centro de la cinta, en (−0,34, 0, 0,13), con la pinza hacia abajo (`Q_ARRIBA`). Carga un cubo cada `periodo` s (el primero al arrancar), recicla los cubos al final, publica `/cbf/obstaculos` y dibuja las colinas (elipsoides rojos). El centro de la cinta se lee del body `base_cinta`. |
 | `ik_nero_cbf` (nombre `ik_nero`) | `ik_nero` + filtro CBF. Mismos tópicos, estados y guardas. |
+| `estimador_cubos_sensor` | Solo con `obstaculos:=sensor`. Estima los cubos a partir de `/proximity` y los publica en `/cbf/obstaculos` (§3). |
 | `esquivar_cubos_cinta` | Mantiene esa pose, con las puntas **por debajo** de la cara superior de los cubos (pinch a z = 0,13 m). Se lanza con `transito:=false`. Si se ejecuta solo, por defecto sube primero a z = 0,23 m y luego baja. |
 
 No se lanzan `main_node` ni `can_module` de `nero_ctrl`: en simulación solo mandan el brazo a home, que es justo lo que aquí no se quiere.
@@ -60,6 +61,7 @@ Argumentos:
 | `periodo` | `6.0` | s entre cubos (≥ 1,5). |
 | `cbf` | `true` | `false`: los cubos chocan con la pinza (para comparar). |
 | `demo` | `true` | `false`: no lanza `esquivar_cubos_cinta` (para usar otra rutina). |
+| `obstaculos` | `sensor` | `sensor`: la CBF usa los cubos estimados desde el sensor simulado (`estimador_cubos_sensor`). `real`: usa la posición y velocidad exactas de MuJoCo. |
 
 Patrulla a lo largo de la cinta (en lugar de pose fija), con `demo:=false` y en otra terminal:
 
@@ -69,11 +71,40 @@ ros2 run grupo2_pkg esquivar_cubos_cinta --ros-args -p patrulla_y:="[0.0, -0.15]
 
 **No ejecutar en el mismo `ROS_DOMAIN_ID` que otra simulación** (por ejemplo la de la pirámide). Las dos comparten `/feedback/joint_states`, `/control/move_j` e `/ik/desired_pose` y se mueven entre sí. Para usar otro dominio: `export PIRAMIDE_ROS_DOMAIN_ID=77` antes de `source ./entorno_piramide.sh`, en todas las terminales.
 
+### Hardware in the loop (`hil:=true`)
+
+Igual que `simulacion_cubo.launch.py hil:=true`: el brazo es simulado, pero los cubos y el sensor son reales.
+
+```bash
+ros2 launch grupo2_pkg simulacion_cbf_cinta.launch.py hil:=true sensor_port:=/dev/ttyACM0 sensor_y:=-0.4885
+```
+
+- `proximity_sensor_node` lee el URM37 por USB (115200 baud) y publica `/proximity`. El sensor simulado pasa a `/proximity_sim`, para compararlos.
+- `estimador_cubos_sensor` estima los cubos reales y la CBF los esquiva con el brazo simulado. Se fuerza `obstaculos:=sensor`.
+- No hay cubos automáticos (`cube_speed` y `periodo` no se usan). Los cubos simulados se colocan donde el estimador dice que están los reales, para verlos en el visor. No tienen física de cinta.
+- `sensor_y`: la **y del sensor real** respecto a `base_link`, que hay que medir en el montaje. Se supone, como en la escena, que el sensor está en el eje de la cinta (x = −0,34), a la altura del centro del cubo y mirando hacia +y.
+- **MuJoCo tiene que ir a tiempo real.** Si va más lento, el brazo simulado reacciona más lento que los cubos reales, y el simulador lo avisa cada 5 s con `MuJoCo va a …x del tiempo real`. En esta máquina, con todo el sistema corriendo, va a ~0,45x.
+- Prueba sin Arduino: un publicador falso de `/proximity` simuló cubos reales a 0,06 m/s, uno cada 8 s. Error de posición estimada antes del brazo: mediana 1,0 mm, máximo 5,8 mm. El brazo subió hasta 14,6 cm, pero la holgura mínima fue **−1,5 mm** (los dedos rozaron un cubo) por el punto anterior: a 0,45x, para el brazo es como si la cinta fuera a ~0,13 m/s.
+
 ## 3. Interfaz de obstáculos
 
 `/cbf/obstaculos` — `std_msgs/Float64MultiArray`, `[x, y, z, vx, vy, vz]` por cubo, marco `base_link`, m y m/s. Una lista vacía significa que no hay cubos. Si no llegan mensajes durante `cbf_timeout_obstaculos`, el filtro se desactiva y avisa.
 
-En el robot real, este tópico lo publicaría un estimador basado en `/proximity` (por ejemplo el ajuste de `InterceptarCubo.ajustar` que ya usa `armar_piramide_cinta`). No forma parte de esta rama.
+Quién lo publica:
+
+- `obstaculos:=sensor` (por defecto): `estimador_cubos_sensor`, a partir de `/proximity`. El simulador publica el estado real en `/cbf/obstaculos_reales`, solo para comparar.
+- `obstaculos:=real`: el simulador, con el estado exacto de MuJoCo.
+
+**Estimador desde el sensor.** El sensor está en el extremo de entrada de la cinta, en (−0,34, −0,4885, 0,089), y mira a lo largo de ella (+y). En simulación mide a 20 Hz, como el Arduino, con un solo rayo central, igual que `mujoco_piramide_cinta.py`. Con el cono de 15°, las paredes de la cinta darían eco y taparían los cubos. Cómo se estima cada cubo:
+
+- **Posición en y:** `y = sensor_y + distancia + lado/2`.
+- **Velocidad:** se ajusta una recta y(t) sobre 1 s de muestras, como en `InterceptarCubo.ajustar` (mínimo 4 muestras en 0,3 s, descarte de atípicos de 3 cm).
+- **x y z:** no se miden. Se supone el cubo centrado en la cinta y apoyado en la banda.
+- **Varios cubos:** el sensor solo ve el más cercano. Cada medida se asigna al cubo seguido cuya predicción queda a menos de 4 cm; si no hay ninguno, empieza un cubo nuevo. Un cubo que queda tapado se sigue publicando con su última velocidad hasta que sale de la cinta.
+- **Ecos quietos:** solo se publica un cubo si su velocidad está entre 0,01 y 0,25 m/s. Así se ignoran ecos sin movimiento, como el de la pinza cruzando el haz.
+- **Tiempo:** se usa el reloj ROS del mensaje. Si MuJoCo va más lento que el tiempo real, la velocidad estimada es la aparente (en tiempo de pared).
+
+Los parámetros (`sensor_y`, `cinta_x`, `cinta_z`, `ventana`, `puerta`, `v_min`, `v_max`, etc.) están en `grupo2_pkg/estimador_cubos_sensor.py`. Si se mueve la cinta o el sensor en la escena, hay que actualizarlos.
 
 ## 4. Parámetros de `ik_nero_cbf`
 
@@ -110,8 +141,11 @@ Mientras la CBF corrige el paso, el error a la pose deseada puede crecer. No se 
 - Pose de espera: `q ≈ [0, 0,40, 0, 1,80, 0, 0, 0,94]`. Al subir hasta z = 0,25 m queda a ≥ 0,2 rad de los límites articulares, con `σ_min` ≈ 0,16 (la guarda de `ik_nero` actúa con 0,05).
 - Lanzamiento completo en MuJoCo (0,06 m/s, 36 s, primer cubo a los ~5 s): el brazo está en `reached` desde el inicio. Con cada cubo, las puntas suben de 9,2 a ~13,2 cm y vuelven a bajar. Holgura mínima real: **+14,9 mm** con `cbf_anticipacion` = 0,5 s (en la posición anterior de la cinta: +8,4 mm con 0,25 s y +13,8 mm con 0,5 s). No hubo `not_converged` ni guardas activadas. Durante la prueba se mide `h < 0` (el brazo entra en la colina, pero no en el cubo) porque el servo va detrás del comando. Con todo el sistema corriendo, MuJoCo va a ~0,4× del tiempo real.
 
+- Modo sensor, lanzamiento completo (0,06 m/s, 40 s, colina de `CBF_ALTURA` = 0,10 y `CBF_SIGMA` = 0,08): holgura mínima real **+27,2 mm**, con la punta subiendo hasta 15,5 cm. Error de la posición estimada: mediana 0,8 mm mientras el sensor ve el cubo. Después de que el cubo pasa bajo la pinza, la predicción se va atrasando (hasta ~7 cm al final de la cinta), y además se sigue publicando hasta unos 2 s después de que el simulador retira el cubo. Las dos cosas ocurren aguas abajo del brazo y no afectan la esquiva. No hubo `not_converged` ni guardas activadas.
+
 ## 6. Limitaciones
 
+- El estimador supone que los cubos van centrados en la cinta, que hay un cubo por eco y que la velocidad de la cinta es constante mientras un cubo va tapado.
 - Solo simulación. `cbf_tau` depende del seguidor articular de MuJoCo; en el robot real hay que identificarlo otra vez.
 - Es una ayuda de planificación, no un sistema de seguridad. No sustituye una parada de emergencia física.
 - La colina supone que el brazo llega desde arriba o desde el lado. Un punto que ya está por debajo del centro del cubo y cerca de él queda dentro de la barrera (`h < 0`) y el filtro lo saca hacia arriba.

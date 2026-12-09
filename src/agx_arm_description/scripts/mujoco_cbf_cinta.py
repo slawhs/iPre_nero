@@ -11,11 +11,24 @@ una rutina:
   - pone un cubo en la entrada de la cinta cada --periodo segundos,
   - lo empuja con la misma banda idealizada que mujoco_piramide_cinta.py,
   - lo retira (vuelve a su lugar de reposo) cuando llega al final o se cae,
-  - publica /cbf/obstaculos (std_msgs/Float64MultiArray) a 50 Hz con
-    [x, y, z, vx, vy, vz] de cada cubo que va sobre la cinta, en base_link,
-  - dibuja en el visor la colina de la CBF de cada cubo (solo visual).
+  - publica a 50 Hz (std_msgs/Float64MultiArray) [x, y, z, vx, vy, vz] REALES
+    de cada cubo sobre la cinta, en base_link:
+      --obstaculos real    en /cbf/obstaculos (la CBF usa el estado exacto)
+      --obstaculos sensor  en /cbf/obstaculos_reales (solo para comparar); la CBF
+                           usa lo que estima estimador_cubos_sensor desde /proximity
+  - dibuja en el visor la colina de la CBF de cada cubo que está usando la CBF
+    (en modo sensor, la estimada).
 
-El sensor /proximity y el resto del puente siguen funcionando igual.
+Hardware in the loop (--hil): el sensor URM37 real (proximity_sensor_node) publica
+/proximity y el simulado pasa a /proximity_sim. No se cargan cubos automáticos:
+los cubos simulados se colocan donde estimador_cubos_sensor dice que están los
+cubos reales (/cbf/obstaculos), para verlos en el visor junto al brazo simulado.
+Requiere que MuJoCo vaya a tiempo real: si no, el brazo simulado reacciona más
+lento que los cubos reales (se avisa en el log).
+
+Sensor /proximity: el del puente (sim_proximity.py) a --sensor-hz (20 Hz, como el
+Arduino), con un solo rayo central como en mujoco_piramide_cinta.py: con el cono
+de 15 grados el eco de las paredes de la cinta taparía los cubos.
 """
 import argparse
 import math
@@ -50,7 +63,7 @@ Q_SEMILLA = np.array([0.0, 0.40, 0.0, 1.795, 0.0, 0.0, 0.944])  # solución para
 
 
 class CintaCBFBridge(MujocoBridge):
-    def __init__(self, scene, velocidad, periodo, joint_speed, altura, sigma):
+    def __init__(self, scene, velocidad, periodo, joint_speed, altura, sigma, modo_obstaculos, hil=False):
         super().__init__(scene, 'control/joint_states', 'feedback/joint_states',
                          200.0, joint_speed=joint_speed, gravcomp=False)
         cinta = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, 'base_cinta')
@@ -77,12 +90,30 @@ class CintaCBFBridge(MujocoBridge):
         self.pinch = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, 'pinch_site')
         self.pose_inicial()
         self.t_ultima_carga = -math.inf
-        self.obstaculos = []           # copia para el visor: [(centro, velocidad)]
-        self.pub_obs = self.create_publisher(Float64MultiArray, '/cbf/obstaculos', 10)
+        self.obstaculos = []           # estado real: [(centro, velocidad)]
+        self.obstaculos_cbf = []       # los que usa la CBF (para el visor)
+        self.t_obstaculos_cbf = None   # time.monotonic() de la última recepción
+        self.hil = hil
+        if hil and modo_obstaculos != 'sensor':
+            raise ValueError('--hil requiere --obstaculos sensor')
+        if self.proximity.pub is None:
+            raise RuntimeError('Falta proximity_site en la escena')
+        self.proximity.dirs_local = np.array([[0., 0., 1.]])
+        self.modo_obstaculos = modo_obstaculos
+        topico = '/cbf/obstaculos' if modo_obstaculos == 'real' else '/cbf/obstaculos_reales'
+        # En HIL no hay estado real que publicar: los cubos simulados son la estimación.
+        self.pub_obs = None if hil else self.create_publisher(Float64MultiArray, topico, 10)
+        if modo_obstaculos == 'sensor':
+            self.create_subscription(Float64MultiArray, '/cbf/obstaculos', self.obstaculos_cbf_cb, 10)
         self.create_timer(0.02, self.publicar_obstaculos)
-        self.get_logger().info(
-            f'Cinta CBF: centro en ({self.cinta_x:.3f}, {self.cinta_y:.3f}) m, {self.velocidad:.3f} m/s, un cubo cada '
-            f'{self.periodo:.1f} s. Obstaculos en /cbf/obstaculos.')
+        if hil:
+            self.get_logger().info(
+                f'Cinta CBF (HIL): centro en ({self.cinta_x:.3f}, {self.cinta_y:.3f}) m. Sin cubos automaticos: '
+                f'los cubos simulados siguen a los reales que estima /cbf/obstaculos. Sensor simulado en /proximity_sim.')
+        else:
+            self.get_logger().info(
+                f'Cinta CBF: centro en ({self.cinta_x:.3f}, {self.cinta_y:.3f}) m, {self.velocidad:.3f} m/s, un cubo '
+                f'cada {self.periodo:.1f} s. Obstaculos {modo_obstaculos}: estado real en {topico}.')
 
     # ------------------------------------------------------- pose inicial
     def pose_inicial(self):
@@ -155,7 +186,42 @@ class CintaCBFBridge(MujocoBridge):
         cubo['en_cinta'] = True
         self.t_ultima_carga = self.data.time
 
+    def _espejo_hil(self):
+        """HIL: coloca un cubo simulado en cada cubo real estimado (cinemático, sin física de cinta)."""
+        edad = 0.0 if self.t_obstaculos_cbf is None else min(time.monotonic() - self.t_obstaculos_cbf, 0.1)
+        pistas = [(c + v * edad, v) for c, v in self.obstaculos_cbf]
+        if self.t_obstaculos_cbf is None or time.monotonic() - self.t_obstaculos_cbf > 0.5:
+            pistas = []   # estimador caído: no se inventan cubos
+        usados = set()
+        for c, v in pistas:
+            candidatos = [k for k, cubo in enumerate(self.cubos)
+                          if cubo['en_cinta'] and k not in usados
+                          and abs(self.data.xpos[cubo['body']][1] - c[1]) < 0.08]
+            if candidatos:
+                k = min(candidatos, key=lambda k: abs(self.data.xpos[self.cubos[k]['body']][1] - c[1]))
+            else:
+                libres = [k for k, cubo in enumerate(self.cubos) if not cubo['en_cinta'] and k not in usados]
+                if not libres:
+                    continue
+                k = libres[0]
+                self.cubos[k]['en_cinta'] = True
+            usados.add(k)
+            cubo = self.cubos[k]
+            a, dv = cubo['qadr'], cubo['dadr']
+            self.data.qpos[a:a + 3] = (c[0], c[1], Z_SOBRE_BANDA)
+            self.data.qpos[a + 3:a + 7] = [1, 0, 0, 0]
+            self.data.qvel[dv:dv + 6] = 0
+            self.data.qvel[dv:dv + 3] = v
+            self.data.xfrc_applied[cubo['body']][:] = 0
+        for k, cubo in enumerate(self.cubos):
+            if cubo['en_cinta'] and k not in usados:
+                self._retirar(cubo)
+        self.obstaculos = pistas
+
     def _actualizar_cubos(self):
+        if self.hil:
+            self._espejo_hil()
+            return
         if self.data.time - self.t_ultima_carga >= self.periodo:
             self._cargar()
         obs = []
@@ -176,7 +242,16 @@ class CintaCBFBridge(MujocoBridge):
             obs.append((p.copy(), self.data.qvel[v:v + 3].copy()))
         self.obstaculos = obs
 
+    def obstaculos_cbf_cb(self, msg):
+        d = list(msg.data)
+        obs = [(np.array(d[i:i + 3]), np.array(d[i + 3:i + 6])) for i in range(0, len(d) - len(d) % 6, 6)]
+        with self._data_lock:
+            self.obstaculos_cbf = obs
+            self.t_obstaculos_cbf = time.monotonic()
+
     def publicar_obstaculos(self):
+        if self.pub_obs is None:
+            return
         with self._data_lock:
             obs = list(self.obstaculos)
         msg = Float64MultiArray()
@@ -194,7 +269,8 @@ class CintaCBFBridge(MujocoBridge):
         """Elipsoide translúcido por cubo: aproxima la colina h = 0 de la CBF."""
         scn = viewer.user_scn
         scn.ngeom = 0
-        for c, _ in self.obstaculos:
+        obstaculos = self.obstaculos if self.modo_obstaculos == 'real' else self.obstaculos_cbf
+        for c, _ in obstaculos:
             if scn.ngeom >= scn.maxgeom:
                 break
             mujoco.mjv_initGeom(
@@ -213,23 +289,42 @@ def main():
     parser.add_argument('--joint-speed', type=float, default=1.2, help='rad/s del seguidor articular')
     parser.add_argument('--cbf-altura', type=float, default=0.075, help='solo para dibujar la colina')
     parser.add_argument('--cbf-sigma', type=float, default=0.06, help='solo para dibujar la colina')
+    parser.add_argument('--obstaculos', choices=('real', 'sensor'), default='real',
+                        help='de donde saca la CBF los cubos: estado exacto o sensor /proximity')
+    parser.add_argument('--sensor-hz', type=float, default=20.0, help='Hz del sensor /proximity')
+    parser.add_argument('--hil', choices=('true', 'false'), default='false',
+                        help='true: sensor real en /proximity, el simulado en /proximity_sim y cubos espejo')
     args, _ = parser.parse_known_args()
     if not 0.015 <= args.cube_speed <= 0.15:
         parser.error('cube-speed debe estar entre 0.015 y 0.15 m/s')
     if args.periodo < 1.5:
         parser.error('periodo debe ser >= 1.5 s (los cubos no caben en la entrada)')
-    rclpy.init(args=[])
+    if args.sensor_hz <= 0:
+        parser.error('sensor-hz debe ser > 0')
+    hil = args.hil == 'true'
+    ros_args = ['--ros-args', '-p', f'proximity.rate:={float(args.sensor_hz)}']
+    if hil:
+        ros_args += ['-p', 'proximity.topic:=proximity_sim']
+    rclpy.init(args=ros_args)
     bridge = CintaCBFBridge(args.scene, args.cube_speed, args.periodo, args.joint_speed,
-                            args.cbf_altura, args.cbf_sigma)
+                            args.cbf_altura, args.cbf_sigma, args.obstaculos, hil)
     spin = threading.Thread(target=rclpy.spin, args=(bridge,), daemon=True)
     spin.start()
     try:
         with mujoco.viewer.launch_passive(bridge.model, bridge.data) as viewer:
             sim_ref = bridge.data.time
             wall_ref = last_sync = time.perf_counter()
+            rtf_sim, rtf_wall = bridge.data.time, wall_ref
             while viewer.is_running() and rclpy.ok():
                 bridge.step()
                 now = time.perf_counter()
+                if now - rtf_wall >= 5.0:
+                    rtf = (bridge.data.time - rtf_sim) / (now - rtf_wall)
+                    if hil and rtf < 0.9:
+                        bridge.get_logger().warn(
+                            f'MuJoCo va a {rtf:.2f}x del tiempo real: en HIL el brazo simulado '
+                            f'reacciona mas lento que los cubos reales.')
+                    rtf_sim, rtf_wall = bridge.data.time, now
                 if now - last_sync >= 1.0 / 60.0:
                     with bridge._data_lock:
                         bridge.dibujar_colinas(viewer)
