@@ -15,7 +15,8 @@ Cadena de suavizado y seguridad (en orden):
   1. Guarda de saltos: si la pose del Quest salta más de max_input_jump_m /
      max_input_jump_deg entre dos mensajes (pérdida de tracking, re-localización),
      el brazo FRENA y la teleop queda bloqueada hasta soltar (B) y volver a empezar (A).
-  2. One Euro filter sobre la pose (quita el temblor de la mano y el ruido del tracking).
+  2. Filtro de la pose (filter_type): One Euro adaptativo (por defecto) o pasa-bajos
+     fijo de 2º orden (filter_type:=lowpass, corte lowpass_hz), que suaviza siempre.
   3. Perfil cartesiano del TCP (motion_limiter.CartesianLimiter): velocidad y
      ACELERACIÓN lineal/angular limitadas, con curva de frenado (no se pasa del
      objetivo). Quita el escalonado de un objetivo que llega a 30 Hz con un lazo más
@@ -41,7 +42,7 @@ from sensor_msgs.msg import JointState
 
 from motion_limiter import CartesianLimiter, JointLimiter
 from mujoco_ik import ARM_JOINTS, MujocoArmIK
-from pose_filter import PoseOneEuro
+from pose_filter import PoseLowPass, PoseOneEuro
 
 
 class MujocoIKPoseNode(Node):
@@ -73,6 +74,10 @@ class MujocoIKPoseNode(Node):
         # --- anti-temblor ---
         self.declare_parameter("control_rate_hz", 100.0)
         self.declare_parameter("filter_enable", True)
+        # one_euro: adaptativo (poco retardo, deja ruido al moverse)
+        # lowpass:  pasa-bajos fijo de 2º orden (suaviza siempre, ~2/(2π·0.64·lowpass_hz) s de retardo)
+        self.declare_parameter("filter_type", "one_euro")
+        self.declare_parameter("lowpass_hz", 1.5)       # corte -3 dB del pasa-bajos [Hz]
         self.declare_parameter("pos_min_cutoff", 1.0)   # Hz; menor = más suave, más retardo
         self.declare_parameter("pos_beta", 2.0)         # Hz por m/s; mayor = menos retardo al moverse
         self.declare_parameter("rot_min_cutoff", 1.0)
@@ -150,8 +155,19 @@ class MujocoIKPoseNode(Node):
         self.braking = False
         self.rate = max(float(gp("control_rate_hz")), 1.0)
         self.filter_enable = bool(gp("filter_enable"))
-        self.filt = PoseOneEuro(float(gp("pos_min_cutoff")), float(gp("pos_beta")),
-                                float(gp("rot_min_cutoff")), float(gp("rot_beta")))
+        filter_type = str(gp("filter_type")).strip().lower()
+        if filter_type == "lowpass":
+            self.filt = PoseLowPass(float(gp("lowpass_hz")))
+            filt_desc = f"pasa-bajos 2º orden a {float(gp('lowpass_hz')):.2f} Hz"
+        elif filter_type == "one_euro":
+            self.filt = PoseOneEuro(float(gp("pos_min_cutoff")), float(gp("pos_beta")),
+                                    float(gp("rot_min_cutoff")), float(gp("rot_beta")))
+            filt_desc = "One Euro"
+        else:
+            raise ValueError(f"filter_type='{filter_type}' no válido: usa 'one_euro' o 'lowpass'.")
+        if not self.filter_enable:
+            filt_desc = "desactivado"
+        self.get_logger().info(f"Filtro de la pose del Quest: {filt_desc}")
         self.output_tau = float(gp("output_tau"))
         self.stale = float(gp("stale_timeout"))
         self.target = None      # (p, R) ya filtrados

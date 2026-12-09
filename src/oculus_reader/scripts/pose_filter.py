@@ -1,4 +1,8 @@
-"""Filtro anti-temblor para la pose del control del Quest (sin dependencias de ROS).
+"""Filtros anti-temblor para la pose del control del Quest (sin dependencias de ROS).
+
+Dos opciones (parámetro filter_type de mujoco_ik_pose_node):
+  one_euro -> PoseOneEuro: adaptativo, poco retardo al moverse, pero deja pasar ruido en movimiento.
+  lowpass  -> PoseLowPass: pasa-bajos fijo de 2º orden, suaviza siempre, a cambio de retardo.
 
 One Euro filter (Casiez et al. 2012): pasa-bajos cuyo corte sube con la velocidad.
   - mano quieta o lenta  -> corte bajo  -> se elimina el temblor
@@ -64,3 +68,49 @@ class PoseOneEuro:
 
         self.t = t
         return self.p.copy(), self.R.as_matrix()
+
+
+class PoseLowPass:
+    """Pasa-bajos fijo de 2º orden, críticamente amortiguado, para la pose del Quest.
+
+    Dos etapas de 1er orden iguales en cascada: no oscila ni se pasa del objetivo y
+    suaviza SIEMPRE (también al moverse, a diferencia del One Euro). cutoff_hz es el
+    corte a -3 dB del conjunto. Retardo ~ 2*tau (≈0.2 s con 1.5 Hz).
+
+    Discretización exacta (a = 1 - exp(-dt/tau)): el resultado no depende de que los
+    mensajes lleguen a intervalos irregulares.
+    """
+
+    # corte -3 dB de dos polos iguales = 0.6436 * corte de cada etapa
+    _CASCADE = math.sqrt(math.sqrt(2.0) - 1.0)
+
+    def __init__(self, cutoff_hz=1.5):
+        self.cutoff_hz = cutoff_hz
+        self.tau = 1.0 / (2.0 * math.pi * max(cutoff_hz, 1e-6) / self._CASCADE)
+        self.reset()
+
+    def reset(self):
+        self.t = None
+        self.p1 = self.p2 = None
+        self.R1 = self.R2 = None
+
+    def __call__(self, t: float, p, R):
+        """t [s], p (3,), R (3,3). Devuelve (p_filtrado, R_filtrada)."""
+        p = np.asarray(p, float)
+        R = Rotation.from_matrix(np.asarray(R, float))
+        if self.t is None:
+            self.t = t
+            self.p1, self.p2 = p.copy(), p.copy()
+            self.R1, self.R2 = R, R
+            return p.copy(), R.as_matrix()
+        if t <= self.t:
+            return self.p2.copy(), self.R2.as_matrix()
+        a = 1.0 - math.exp(-(t - self.t) / self.tau)
+        self.t = t
+
+        self.p1 = self.p1 + a * (p - self.p1)
+        self.p2 = self.p2 + a * (self.p1 - self.p2)
+
+        self.R1 = Rotation.from_rotvec(a * (R * self.R1.inv()).as_rotvec()) * self.R1
+        self.R2 = Rotation.from_rotvec(a * (self.R1 * self.R2.inv()).as_rotvec()) * self.R2
+        return self.p2.copy(), self.R2.as_matrix()

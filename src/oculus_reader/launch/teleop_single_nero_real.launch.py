@@ -22,6 +22,9 @@ PRUDENCIA: brazo despejado, mano en el botón de parada, primera prueba lenta.
   # más suave (más retardo) / más directo (más temblor):
   ros2 launch oculus_reader teleop_single_nero_real.launch.py pos_min_cutoff:=0.6
   ros2 launch oculus_reader teleop_single_nero_real.launch.py pos_min_cutoff:=2.0
+  # pasa-bajos fijo (suaviza siempre, con algo de retardo) en vez del One Euro:
+  ros2 launch oculus_reader teleop_single_nero_real.launch.py filter_type:=lowpass
+  ros2 launch oculus_reader teleop_single_nero_real.launch.py filter_type:=lowpass lowpass_hz:=1.0
   # más lento (primera prueba) / más ágil cuando ya esté probado:
   ros2 launch oculus_reader teleop_single_nero_real.launch.py max_lin_speed:=0.08 max_lin_accel:=0.3
   ros2 launch oculus_reader teleop_single_nero_real.launch.py max_lin_speed:=0.25 max_lin_accel:=1.0
@@ -114,6 +117,8 @@ def launch_setup(context, *args, **kwargs):
             "go_to_initial_pose": LaunchConfiguration("go_to_initial_pose").perform(context) == "true",
             # anti-temblor
             "control_rate_hz": float(LaunchConfiguration("control_rate_hz").perform(context)),
+            "filter_type": LaunchConfiguration("filter_type").perform(context),
+            "lowpass_hz": float(LaunchConfiguration("lowpass_hz").perform(context)),
             "pos_min_cutoff": float(LaunchConfiguration("pos_min_cutoff").perform(context)),
             "rot_min_cutoff": float(LaunchConfiguration("rot_min_cutoff").perform(context)),
             "output_tau": float(LaunchConfiguration("output_tau").perform(context)),
@@ -182,6 +187,10 @@ def generate_launch_description():
                               description="Error comando-brazo [rad], sostenido 0.25 s, que bloquea la teleop"),
         DeclareLaunchArgument("control_rate_hz", default_value="100.0",
                               description="Frecuencia fija del lazo IK -> comando [Hz]"),
+        DeclareLaunchArgument("filter_type", default_value="one_euro", choices=["one_euro", "lowpass"],
+                              description="Filtro de la pose: one_euro (adaptativo) o lowpass (fijo, suaviza siempre)"),
+        DeclareLaunchArgument("lowpass_hz", default_value="1.5",
+                              description="Corte del pasa-bajos [Hz] (filter_type:=lowpass): menor = más suave y más retardo"),
         DeclareLaunchArgument("pos_min_cutoff", default_value="1.0",
                               description="Filtro de posición [Hz]: menor = más suave y más retardo"),
         DeclareLaunchArgument("rot_min_cutoff", default_value="1.0",

@@ -19,6 +19,7 @@ Combina QuestArmTeleop con la simulación de iPre_nero:
 Uso:
   ros2 launch oculus_reader teleop_single_nero_sim.launch.py
   ros2 launch oculus_reader teleop_single_nero_sim.launch.py scene:=scene.xml rviz:=false
+  ros2 launch oculus_reader teleop_single_nero_sim.launch.py filter_type:=lowpass lowpass_hz:=1.5
   ros2 launch oculus_reader teleop_single_nero_sim.launch.py model_dir:=/ruta/agilex_arm/agilex_nero
 
 Control derecho: B una vez (fija la referencia), luego mantener A para teleoperar,
@@ -111,6 +112,8 @@ def launch_setup(context, *args, **kwargs):
             "zone_spheres": ZONE_SPHERES or [0.0],
             "zone_boxes": ZONE_BOXES or [0.0],
             "cbf_margin": CBF_MARGIN,
+            "filter_type": LaunchConfiguration("filter_type").perform(context),
+            "lowpass_hz": float(LaunchConfiguration("lowpass_hz").perform(context)),
         }],
     )
 
@@ -172,5 +175,9 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "start_delay", default_value="8.0",
             description="Segundos antes de lanzar pub_delta_pose (el brazo va a la pose inicial)"),
+        DeclareLaunchArgument("filter_type", default_value="one_euro", choices=["one_euro", "lowpass"],
+                              description="Filtro de la pose: one_euro (adaptativo) o lowpass (fijo, suaviza siempre)"),
+        DeclareLaunchArgument("lowpass_hz", default_value="1.5",
+                              description="Corte del pasa-bajos [Hz] (filter_type:=lowpass)"),
         OpaqueFunction(function=launch_setup),
     ])
