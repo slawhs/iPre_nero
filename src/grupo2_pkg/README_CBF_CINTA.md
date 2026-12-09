@@ -86,6 +86,54 @@ ros2 launch grupo2_pkg simulacion_cbf_cinta.launch.py hil:=true sensor_port:=/de
 - **MuJoCo tiene que ir a tiempo real.** Si va más lento, el brazo simulado reacciona más lento que los cubos reales, y el simulador lo avisa cada 5 s con `MuJoCo va a …x del tiempo real`. En esta máquina, con todo el sistema corriendo, va a ~0,45x.
 - Prueba sin Arduino: un publicador falso de `/proximity` simuló cubos reales a 0,06 m/s, uno cada 8 s. Error de posición estimada antes del brazo: mediana 1,0 mm, máximo 5,8 mm. El brazo subió hasta 14,6 cm, pero la holgura mínima fue **−1,5 mm** (los dedos rozaron un cubo) por el punto anterior: a 0,45x, para el brazo es como si la cinta fuera a ~0,13 m/s.
 
+### Brazo real (`cbf_cinta_real.launch.py`)
+
+```bash
+ros2 launch grupo2_pkg cbf_cinta_real.launch.py                                     # etapa 2: sin cubos
+ros2 launch grupo2_pkg cbf_cinta_real.launch.py obstaculos:=virtual                 # etapa 3: cubos virtuales
+ros2 launch grupo2_pkg cbf_cinta_real.launch.py obstaculos:=sensor sensor_y:=<medido>  # etapa 4: cubos reales
+```
+
+**Antes:** `can0` activo y **ningún otro driver** del brazo corriendo (`nero_can_ctrl`, teleop): `ros2 topic info /feedback/joint_states` debe dar 1 publicador. Tampoco otra ventana mandando referencias: `/ik/desired_pose` y `/control/joint_states` también deben tener 1 publicador cada uno. Zona despejada y mano en la parada de emergencia física.
+
+Qué cambia respecto a la simulación, en tópicos y mensajes:
+
+| | Simulación | Brazo real |
+| --- | --- | --- |
+| `/feedback/joint_states` | lo publica `mujoco_cbf_cinta.py` | lo publica `agx_arm_ctrl` (CAN, 200 Hz) |
+| Comando del IK | `/control/move_j` = q_medido + paso (el seguidor de MuJoCo lo suaviza) | `/control/joint_states` → `move_js` (`fast_mode`, sin planificación); por eso `limitar_salida:=true`: el comando sigue a q_medido + paso + corrección, a `max_joint_speed` (0,3 rad/s) y `max_joint_accel` (1 rad/s²). La corrección compensa la caída del brazo por gravedad (sin ella, el IK se quedaba a ~1 cm y daba `not_converged`). Es lenta (`ki_caida`) y acotada (`max_caida`), solo se acumula cerca del objetivo y nunca con la CBF activa. Dentro de la zona muerta (`zona_muerta`, 0,5 tolerancias) no cambia, para que la fricción no haga oscilar la punta en el punto de llegada |
+| Pinza | MuJoCo | El driver solo la mueve si `/control/joint_states` trae `gripper`. El IK la cierra al arrancar (`pinza_ancho:=0.0`, como la modela la CBF; `-1` = no tocarla) |
+| Pose inicial | el simulador pone el brazo sobre la cinta | `esquivar_cubos_cinta` manda **una** orden `/control/move_j` a `Q_TRANSITO` (el controlador la planifica a `speed_percent`, 20 %), espera a llegar y después baja |
+| `/cbf/obstaculos` | simulador o estimador | `cubos_virtuales` (etapa 3) o `estimador_cubos_sensor` con el URM37 en `/proximity` (etapa 4) |
+| Visor | MuJoCo simulando | `visor_cbf_real.py`: gemelo digital que solo dibuja (no publica nada) |
+| `main_node`, `can_module` | no | no (mandarían el brazo a home) |
+
+Sin cambios: `/ik/desired_pose`, `/ik/state` y `/commands/estop`.
+
+Guardas nuevas en `ik_nero_cbf` (solo con `limitar_salida`):
+
+- **Paso nulo** (e-stop, timeout, `not_converged`, guarda de singularidad o de límite articular): el comando se congela donde está.
+- **Error de seguimiento:** si el comando y el brazo se separan más de `max_tracking_error` (0,3 rad) durante 0,25 s, el nodo se **bloquea** (`BLOQUEADO …`) hasta reiniciarlo.
+
+Parada por software, además de la física: `ros2 topic pub --once /commands/estop std_msgs/msg/Empty '{}'` o `ros2 service call /emergency_stop std_srvs/srv/Empty`.
+
+Argumentos útiles:
+
+| Argumento | Uso |
+| --- | --- |
+| `z_espera` | Para las primeras pruebas, más alto (p. ej. `0.20`). |
+| `max_joint_speed`, `max_joint_accel` | Límites del comando. |
+| `cbf_tau` | Respuesta supuesta del brazo; hay que identificarla en el real. |
+| `velocidad_virtual`, `periodo_virtual`, `retardo_virtual` | Cubos de la etapa 3. |
+| `start_driver:=false` | Usar un driver ya corriendo en `fast_mode`. |
+| `fast_mode:=false` | Publica en `/control/move_j`. No se recomienda: el brazo replanifica en cada mensaje. |
+
+Probado **sin el brazo**, con el puente de MuJoCo (`mujoco_viewer.py`) en lugar del driver: escucha los mismos tópicos, y `/control/joint_states` va directo a los actuadores, como `move_js`.
+
+- **Secuencia completa:** `move_j` inicial (llega con 0,02 rad de error), tránsito, bajada a 13 cm y cubos virtuales a 0,03 m/s. Holgura mínima **+35 mm**. Sin bloqueos ni guardas.
+- **Limitador:** el comando no supera 0,30 rad/s (ventanas de 50 ms); el mayor salto entre mensajes fue de 0,0025 rad.
+- **No probado con el brazo real.** No sé cómo responde `move_js` del Nero a este flujo ni cuál es su `cbf_tau`.
+
 ## 3. Interfaz de obstáculos
 
 `/cbf/obstaculos` — `std_msgs/Float64MultiArray`, `[x, y, z, vx, vy, vz]` por cubo, marco `base_link`, m y m/s. Una lista vacía significa que no hay cubos. Si no llegan mensajes durante `cbf_timeout_obstaculos`, el filtro se desactiva y avisa.

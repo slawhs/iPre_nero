@@ -40,6 +40,7 @@ setup(
             'ik_nero_cbf = grupo2_pkg.ik_nero_cbf:main',
             'esquivar_cubos_cinta = grupo2_pkg.esquivar_cubos_cinta:main',
             'estimador_cubos_sensor = grupo2_pkg.estimador_cubos_sensor:main',
+            'cubos_virtuales = grupo2_pkg.cubos_virtuales:main',
         ],
     },
 )
