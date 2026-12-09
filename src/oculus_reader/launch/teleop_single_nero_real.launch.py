@@ -20,8 +20,11 @@ PRUDENCIA: brazo despejado, mano en el botón de parada, primera prueba lenta.
   ros2 launch oculus_reader teleop_single_nero_real.launch.py go_to_initial_pose:=false
   ros2 launch oculus_reader teleop_single_nero_real.launch.py mujoco_viewer:=false
   # más suave (más retardo) / más directo (más temblor):
-  ros2 launch oculus_reader teleop_single_nero_real.launch.py pos_min_cutoff:=0.8
-  ros2 launch oculus_reader teleop_single_nero_real.launch.py pos_min_cutoff:=3.0
+  ros2 launch oculus_reader teleop_single_nero_real.launch.py pos_min_cutoff:=0.6
+  ros2 launch oculus_reader teleop_single_nero_real.launch.py pos_min_cutoff:=2.0
+  # más lento (primera prueba) / más ágil cuando ya esté probado:
+  ros2 launch oculus_reader teleop_single_nero_real.launch.py max_lin_speed:=0.08 max_lin_accel:=0.3
+  ros2 launch oculus_reader teleop_single_nero_real.launch.py max_lin_speed:=0.25 max_lin_accel:=1.0
 """
 
 import os
@@ -114,6 +117,10 @@ def launch_setup(context, *args, **kwargs):
             "pos_min_cutoff": float(LaunchConfiguration("pos_min_cutoff").perform(context)),
             "rot_min_cutoff": float(LaunchConfiguration("rot_min_cutoff").perform(context)),
             "output_tau": float(LaunchConfiguration("output_tau").perform(context)),
+            # perfil de movimiento: velocidad y aceleración (cambios de velocidad) limitadas
+            **{n: float(LaunchConfiguration(n).perform(context)) for n in (
+                "max_joint_accel", "max_lin_speed", "max_lin_accel",
+                "max_ang_speed", "max_ang_accel", "max_tracking_error")},
         }],
     )
 
@@ -153,7 +160,7 @@ def generate_launch_description():
         DeclareLaunchArgument("can_port", default_value="can0"),
         DeclareLaunchArgument("fast_mode", default_value="true", choices=["true", "false"],
                               description="true: move_js (MIT, streaming). false: move_j"),
-        DeclareLaunchArgument("max_joint_speed", default_value="1.0",
+        DeclareLaunchArgument("max_joint_speed", default_value="0.6",
                               description="Límite de velocidad articular del comando [rad/s]"),
         DeclareLaunchArgument("go_to_initial_pose", default_value="true",
                               choices=["true", "false"],
@@ -161,13 +168,25 @@ def generate_launch_description():
         DeclareLaunchArgument("model_dir", default_value=""),
         DeclareLaunchArgument("mujoco_viewer", default_value="true", choices=["true", "false"],
                               description="Abrir la ventana de MuJoCo que refleja el brazo real"),
-        DeclareLaunchArgument("control_rate_hz", default_value="50.0",
+        DeclareLaunchArgument("max_joint_accel", default_value="2.0",
+                              description="Límite de aceleración articular [rad/s^2]"),
+        DeclareLaunchArgument("max_lin_speed", default_value="0.15",
+                              description="Velocidad máxima del TCP [m/s]"),
+        DeclareLaunchArgument("max_lin_accel", default_value="0.6",
+                              description="Aceleración máxima del TCP [m/s^2]"),
+        DeclareLaunchArgument("max_ang_speed", default_value="0.8",
+                              description="Velocidad angular máxima del TCP [rad/s]"),
+        DeclareLaunchArgument("max_ang_accel", default_value="2.0",
+                              description="Aceleración angular máxima del TCP [rad/s^2]"),
+        DeclareLaunchArgument("max_tracking_error", default_value="0.5",
+                              description="Error comando-brazo [rad], sostenido 0.25 s, que bloquea la teleop"),
+        DeclareLaunchArgument("control_rate_hz", default_value="100.0",
                               description="Frecuencia fija del lazo IK -> comando [Hz]"),
-        DeclareLaunchArgument("pos_min_cutoff", default_value="1.5",
+        DeclareLaunchArgument("pos_min_cutoff", default_value="1.0",
                               description="Filtro de posición [Hz]: menor = más suave y más retardo"),
-        DeclareLaunchArgument("rot_min_cutoff", default_value="1.5",
+        DeclareLaunchArgument("rot_min_cutoff", default_value="1.0",
                               description="Filtro de orientación [Hz]"),
-        DeclareLaunchArgument("output_tau", default_value="0.04",
+        DeclareLaunchArgument("output_tau", default_value="0.0",
                               description="Suavizado articular [s] (0 = desactivado)"),
         DeclareLaunchArgument("rviz", default_value="true", choices=["true", "false"]),
         DeclareLaunchArgument("start_delay", default_value="15.0",

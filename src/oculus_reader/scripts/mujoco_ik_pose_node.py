@@ -11,21 +11,35 @@ pub_pose.py y pub_delta_pose.py de QuestArmTeleop se usan sin cambios:
   publica  /control/move_j         JointState   solo al arrancar: lleva el brazo a la
                                                 pose inicial de teleop (joint2=-30°, joint4=120°)
 
-Anti-temblor (ver parámetros filter_* / output_tau / control_rate_hz):
-  1. La pose del Quest pasa por un One Euro filter (quita el ruido del tracking).
-  2. La IK corre en un timer de frecuencia fija, no dentro del callback: el límite de
-     velocidad usa un dt estable (antes, si llegaban dos mensajes casi juntos, el dt
-     minúsculo frenaba el comando y el siguiente paso daba un salto).
-  3. El comando articular se suaviza con un pasa-bajos de primer orden (output_tau).
+Cadena de suavizado y seguridad (en orden):
+  1. Guarda de saltos: si la pose del Quest salta más de max_input_jump_m /
+     max_input_jump_deg entre dos mensajes (pérdida de tracking, re-localización),
+     el brazo FRENA y la teleop queda bloqueada hasta soltar (B) y volver a empezar (A).
+  2. One Euro filter sobre la pose (quita el temblor de la mano y el ruido del tracking).
+  3. Perfil cartesiano del TCP (motion_limiter.CartesianLimiter): velocidad y
+     ACELERACIÓN lineal/angular limitadas, con curva de frenado (no se pasa del
+     objetivo). Quita el escalonado de un objetivo que llega a 30 Hz con un lazo más
+     rápido.
+  4. IK (MuJoCo + CBF) sobre ese setpoint suave, en un timer de frecuencia fija.
+  5. Limitador articular (motion_limiter.JointLimiter): velocidad y aceleración por
+     articulación + margen a los límites. Segunda barrera ante saltos de la IK.
+  6. Pasa-bajos de primer orden opcional (output_tau, desactivado por defecto).
+  7. Guarda de seguimiento: si el brazo real queda más de max_tracking_error detrás
+     del comando durante tracking_error_time (choque, motor deshabilitado), se manda la
+     posición medida (el brazo se queda donde está) y la teleop queda bloqueada hasta B -> A.
+Al soltar (B) o si deja de llegar /delta_pose, el brazo frena con la aceleración
+máxima en vez de pararse de golpe.
 """
 
 import numpy as np
 import rclpy
 from geometry_msgs.msg import PoseStamped
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import JointState
 
+from motion_limiter import CartesianLimiter, JointLimiter
 from mujoco_ik import ARM_JOINTS, MujocoArmIK
 from pose_filter import PoseOneEuro
 
@@ -46,18 +60,34 @@ class MujocoIKPoseNode(Node):
         self.declare_parameter("damping", 0.05)
         self.declare_parameter("max_iter", 30)
         self.declare_parameter("w_rest", 0.02)
-        # límite de velocidad articular del comando (rad/s): evita saltos bruscos
-        self.declare_parameter("max_joint_speed", 2.0)
+        # límites articulares del comando
+        self.declare_parameter("max_joint_speed", 0.6)   # rad/s
+        self.declare_parameter("max_joint_accel", 2.0)   # rad/s^2: limita los cambios de velocidad
+        self.declare_parameter("joint_limit_margin", 0.03)  # rad antes del límite articular
         self.declare_parameter("warn_pos_error", 0.01)
+        # --- perfil cartesiano del TCP ---
+        self.declare_parameter("max_lin_speed", 0.15)    # m/s
+        self.declare_parameter("max_lin_accel", 0.6)     # m/s^2
+        self.declare_parameter("max_ang_speed", 0.8)     # rad/s
+        self.declare_parameter("max_ang_accel", 2.0)     # rad/s^2
         # --- anti-temblor ---
-        self.declare_parameter("control_rate_hz", 50.0)
+        self.declare_parameter("control_rate_hz", 100.0)
         self.declare_parameter("filter_enable", True)
-        self.declare_parameter("pos_min_cutoff", 1.5)   # Hz; menor = más suave, más retardo
-        self.declare_parameter("pos_beta", 6.0)         # Hz por m/s; mayor = menos retardo al moverse
-        self.declare_parameter("rot_min_cutoff", 1.5)
-        self.declare_parameter("rot_beta", 1.5)
-        self.declare_parameter("output_tau", 0.04)      # s; 0 = sin suavizado articular
+        self.declare_parameter("pos_min_cutoff", 1.0)   # Hz; menor = más suave, más retardo
+        self.declare_parameter("pos_beta", 2.0)         # Hz por m/s; mayor = menos retardo al moverse
+        self.declare_parameter("rot_min_cutoff", 1.0)
+        self.declare_parameter("rot_beta", 0.5)
+        self.declare_parameter("output_tau", 0.0)       # s; 0 = desactivado (los perfiles ya suavizan; con dt
+        # variable un pasa-bajos mete ondulación en la velocidad)
         self.declare_parameter("stale_timeout", 0.3)    # s sin /delta_pose = teleop detenida
+        # --- guardas de seguridad ---
+        self.declare_parameter("max_input_jump_m", 0.12)     # salto de la pose del Quest entre mensajes
+        self.declare_parameter("max_input_jump_deg", 60.0)
+        # rad entre comando y brazo real, sostenido tracking_error_time s. El servo siempre va
+        # algo atrás del comando (en la simulación la muñeca, kp=10, hasta ~0.3 rad a 1 rad/s):
+        # un choque se nota como un error que crece y se mantiene, no como un pico.
+        self.declare_parameter("max_tracking_error", 0.5)
+        self.declare_parameter("tracking_error_time", 0.25)
         # Zonas prohibidas (CBF), en el marco base_link. Listas planas:
         #   zone_spheres: [cx, cy, cz, radio,  cx, cy, cz, radio, ...]
         #   zone_boxes:   [cx, cy, cz, hx, hy, hz,  ...]  (semi-lados, ejes de base_link)
@@ -100,12 +130,24 @@ class MujocoIKPoseNode(Node):
             cbf_gamma=float(gp("cbf_gamma")),
         )
         self.get_logger().info(f"CBF: {len(zones)} zona(s) prohibida(s), margen {gp('cbf_margin')} m")
-        self.max_speed = float(gp("max_joint_speed"))
         self.warn_err = float(gp("warn_pos_error"))
+        self.cart = CartesianLimiter(gp("max_lin_speed"), gp("max_lin_accel"),
+                                     gp("max_ang_speed"), gp("max_ang_accel"))
+        self.joints = JointLimiter(self.ik.lo, self.ik.hi, gp("max_joint_speed"),
+                                   gp("max_joint_accel"), gp("joint_limit_margin"))
+        self.max_jump_m = float(gp("max_input_jump_m"))
+        self.max_jump_rad = np.radians(float(gp("max_input_jump_deg")))
+        self.max_track_err = float(gp("max_tracking_error"))
+        self.track_err_time = float(gp("tracking_error_time"))
+        self.track_bad_since = None
 
         self.q_fb = None        # último feedback
-        self.q_cmd = None       # último comando publicado (semilla de la IK)
+        self.q_out = None       # último comando publicado
         self.t_cmd = None
+        self.raw_last = None    # última pose cruda del Quest (guarda de saltos)
+        self.t_msg = None       # instante del último /delta_pose (aunque se descarte)
+        self.fault = None       # motivo del bloqueo; None = sin falla
+        self.braking = False
         self.rate = max(float(gp("control_rate_hz")), 1.0)
         self.filter_enable = bool(gp("filter_enable"))
         self.filt = PoseOneEuro(float(gp("pos_min_cutoff")), float(gp("pos_beta")),
@@ -150,7 +192,7 @@ class MujocoIKPoseNode(Node):
 
     # ------------------------------------------------------------------ IK
     def pose_cb(self, msg: PoseStamped):
-        """Solo filtra y guarda el objetivo; la IK corre en control_loop (frecuencia fija)."""
+        """Guarda de saltos + filtro; la IK corre en control_loop (frecuencia fija)."""
         if self.q_fb is None:
             self.get_logger().warn("Sin /feedback/joint_states todavía.", throttle_duration_sec=2.0)
             return
@@ -160,11 +202,35 @@ class MujocoIKPoseNode(Node):
 
         p = np.array([msg.pose.position.x, msg.pose.position.y, msg.pose.position.z])
         o = msg.pose.orientation
-        R = Rotation.from_quat([o.x, o.y, o.z, o.w]).as_matrix()
+        quat = np.array([o.x, o.y, o.z, o.w])
+        if not np.all(np.isfinite(p)) or not np.all(np.isfinite(quat)) or np.linalg.norm(quat) < 1e-6:
+            self.get_logger().warn("Pose no válida en /delta_pose; se descarta.", throttle_duration_sec=1.0)
+            return
+        R = Rotation.from_quat(quat).as_matrix()
 
         now = self.get_clock().now().nanoseconds * 1e-9
-        if self.t_target is not None and now - self.t_target > self.stale:
-            self.filt.reset()           # la teleop se había detenido: no arrastrar el estado viejo
+        new_session = self.t_msg is None or now - self.t_msg > self.stale
+        self.t_msg = now
+        if new_session:
+            # teleop (re)iniciada: no arrastrar estado viejo; un bloqueo se libera aquí
+            if self.fault is not None:
+                self.get_logger().info("Teleop reiniciada: bloqueo liberado.")
+            self.fault = None
+            self.filt.reset()
+            self.raw_last = None
+        if self.fault is not None:
+            return
+
+        # guarda de saltos sobre la pose cruda
+        if self.raw_last is not None:
+            jump_p = float(np.linalg.norm(p - self.raw_last[0]))
+            jump_r = float(np.linalg.norm(Rotation.from_matrix(R @ self.raw_last[1].T).as_rotvec()))
+            if jump_p > self.max_jump_m or jump_r > self.max_jump_rad:
+                self.latch(f"salto en la pose del Quest ({jump_p * 100:.1f} cm, "
+                           f"{np.degrees(jump_r):.0f}°): ¿se perdió el tracking?")
+                return
+        self.raw_last = (p, R)
+
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         t = stamp if stamp > 0.0 else now
         if self.filter_enable:
@@ -172,53 +238,108 @@ class MujocoIKPoseNode(Node):
         self.target = (p, R)
         self.t_target = now
 
+    def latch(self, reason, hold_feedback=False):
+        """Bloquea la teleop. hold_feedback: el brazo se queda donde está medido;
+        si no, frena con la aceleración máxima."""
+        self.fault = reason
+        self.target = None
+        self.get_logger().error(f"TELEOP BLOQUEADA - {reason}. Suelta (B) y vuelve a empezar (A).")
+        if hold_feedback and self.q_fb is not None:
+            self.publish(self.q_fb)
+            self.stop_motion()
+        else:
+            self.braking = self.cart.active
+
+    def stop_motion(self):
+        self.cart.clear()
+        self.joints.clear()
+        self.q_out = None
+        self.t_cmd = None
+        self.braking = False
+
+    def publish(self, q, stamp=None):
+        out = JointState()
+        out.header.stamp = (stamp or self.get_clock().now()).to_msg()
+        out.name = list(ARM_JOINTS)
+        out.position = [float(x) for x in q]
+        self.pub_cmd.publish(out)
+
     def control_loop(self):
-        if self.q_fb is None or not self.init_done or self.target is None:
+        if self.q_fb is None or not self.init_done:
             return
-        now = self.get_clock().now().nanoseconds * 1e-9
-        if now - self.t_target > self.stale:
-            # teleop detenida: la próxima vez se parte del feedback real
+        stamp = self.get_clock().now()
+        now = stamp.nanoseconds * 1e-9
+
+        if self.target is not None and now - self.t_target > self.stale:
+            # se soltó B o se cortó el flujo: frenar suavemente
             self.target = None
-            self.q_cmd = None
-            self.t_cmd = None
+            self.braking = self.cart.active
+        if self.target is None and not self.braking:
+            if self.cart.active:
+                self.stop_motion()
             return
 
-        p, R = self.target
-        if self.q_cmd is None or self.t_cmd is None:
-            seed = self.q_fb.copy()
+        if self.t_cmd is None:
             dt = 1.0 / self.rate
         else:
-            seed = self.q_cmd
-            # dt real, acotado: evita pasos diminutos o enormes si el timer se retrasa
-            dt = float(np.clip(now - self.t_cmd, 0.5 / self.rate, 2.0 / self.rate))
+            # dt REAL: si un ciclo se atrasa, el timer dispara el siguiente antes de tiempo
+            # (a veces 2-3 ms después); con un dt mínimo fijo ese ciclo avanzaría de más y la
+            # velocidad real superaría el límite. Solo se acota por arriba (pausas largas).
+            dt = float(np.clip(now - self.t_cmd, 1e-4, 2.0 / self.rate))
+            if dt < 1e-3:
+                return
 
-        q, err_p, err_o = self.ik.solve(p, R, seed)
-        if not np.all(np.isfinite(q)):
+        if not self.cart.active:
+            # arranque: todo parte del estado medido, en reposo
+            self.joints.reset(self.q_fb)
+            self.cart.reset(*self.ik.fk(self.q_fb))
+            self.q_out = self.q_fb.copy()
+
+        if self.braking:
+            p, R, cart_stopped = self.cart.brake(dt)
+        else:
+            p, R = self.cart.step(*self.target, dt)
+            cart_stopped = False
+
+        q_ik, err_p, err_o = self.ik.solve(p, R, self.joints.q)
+        if not np.all(np.isfinite(q_ik)):
             self.get_logger().error("IK devolvió valores no finitos; se descarta.")
-            return
+            q_ik = self.joints.q
+        if self.braking:
+            q_lim = self.joints.step(q_ik, dt)
+            if cart_stopped and np.max(np.abs(self.joints.v)) < 1e-3:
+                self.get_logger().info("Brazo detenido.")
+                self.stop_motion()
+                return
+        else:
+            q_lim = self.joints.step(q_ik, dt)
 
-        # límite de velocidad respecto al último comando
-        step = q - seed
-        max_step = self.max_speed * dt
-        if np.max(np.abs(step)) > max_step:
-            q = seed + step * (max_step / np.max(np.abs(step)))
-
-        # suavizado articular de primer orden
+        # suavizado articular de primer orden (no rompe los límites: promedio convexo)
         if self.output_tau > 0.0:
             a = 1.0 - np.exp(-dt / self.output_tau)
-            q = seed + a * (q - seed)
+            q = self.q_out + a * (q_lim - self.q_out)
+        else:
+            q = q_lim
 
         if err_p > self.warn_err and now - self.last_warn > 1.0:
             self.last_warn = now
             self.get_logger().warn(
                 f"Objetivo fuera de alcance: error {err_p * 100:.1f} cm / {np.degrees(err_o):.1f}°")
 
-        out = JointState()
-        out.header.stamp = self.get_clock().now().to_msg()
-        out.name = list(ARM_JOINTS)
-        out.position = q.tolist()
-        self.pub_cmd.publish(out)
-        self.q_cmd, self.t_cmd = q, now
+        track = float(np.max(np.abs(q - self.q_fb)))
+        if track <= self.max_track_err:
+            self.track_bad_since = None
+        elif self.track_bad_since is None:
+            self.track_bad_since = now
+        elif now - self.track_bad_since >= self.track_err_time:
+            self.track_bad_since = None
+            self.latch(f"el brazo no sigue el comando (error {track:.2f} rad > "
+                       f"{self.max_track_err:.2f} durante {self.track_err_time:.2f} s)",
+                       hold_feedback=True)
+            return
+
+        self.publish(q, stamp)   # sello = instante del ciclo (el de dt), no el de fin de la IK
+        self.q_out, self.t_cmd = q, now
 
 
 def main(args=None):
@@ -226,7 +347,7 @@ def main(args=None):
     node = MujocoIKPoseNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()

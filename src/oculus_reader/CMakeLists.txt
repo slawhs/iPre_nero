@@ -26,6 +26,7 @@ install(PROGRAMS
   scripts/mujoco_ik_pose_node.py
   scripts/mujoco_ik.py
   scripts/pose_filter.py
+  scripts/motion_limiter.py
   scripts/mujoco_mirror.py
   scripts/transformations.py
 
