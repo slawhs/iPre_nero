@@ -28,7 +28,7 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 # Geometria de la cinta en scene_nero_piramide_cinta_real.xml / cinta_montaje_real.xml
-CINTA = ['--cinta-x', '-0.34', '--cinta-z', '0.070', '--y-entrada', '-0.26', '--y-fin', '0.42']
+CINTA = ['--cinta-x', '-0.34', '--cinta-z', '0.070', '--y-fin', '0.42']
 
 
 def workspace():
@@ -48,7 +48,8 @@ def nodos(context, *args, **kwargs):
     lateral = LaunchConfiguration('modo_sensor').perform(context) == 'lateral'
     sitio = ['--proximity-site', 'proximity_lateral_site'] if lateral else []
     viewer = ExecuteProcess(cmd=['python3', str(script), str(scene), '--cube-speed',
-                                 LaunchConfiguration('cube_speed').perform(context), *CINTA, *sitio],
+                                 LaunchConfiguration('cube_speed').perform(context), *CINTA,
+                                 '--y-entrada', LaunchConfiguration('y_entrada').perform(context), *sitio],
                             output='screen')
     extra = {}
     if lateral:
@@ -95,6 +96,8 @@ def nodos(context, *args, **kwargs):
 
 def generate_launch_description():
     return LaunchDescription([
+        DeclareLaunchArgument('y_entrada', default_value='-0.26',
+                              description='y donde aparece el cubo en la cinta (m)'),
         DeclareLaunchArgument('cube_speed', default_value='0.08',
                               description='Velocidad de la cinta simulada (m/s, hasta 0.6)'),
         DeclareLaunchArgument('modo_sensor', default_value='linea', choices=['linea', 'lateral'],

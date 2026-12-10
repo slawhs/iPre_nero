@@ -121,9 +121,8 @@ class ArmarPiramideSensor(RecogerCubo):
             if paso[0] == 'pose':
                 self.enviar_pose(paso[1])
             else:
-                # Directo a la pinza (como el cierre): por la cola, waypoint_manager aborta la rutina
-                # entera si la pinza no llega a la apertura en 10 s.
-                self.pinza_directa(paso[1])
+                # Por la cola, como el cierre: waypoint_manager reenvia la orden si el driver la ignora.
+                self.enviar_gripper(paso[1])
                 if paso[1] >= self.umbral_abierto:
                     self.cargando = False
             self.paso_enviado = True
@@ -184,6 +183,11 @@ class ArmarPiramideSensor(RecogerCubo):
                 f'{self.max_reintentos} reintentos seguidos con el cubo {self.cubo}. Rutina detenida.')
         self.get_logger().warn(f'Reintento del cubo {self.cubo}: abro la pinza y vuelvo al punto de agarre.')
         self.cargando = False
+        if getattr(self, 'id_cierre', None) is not None:
+            # Un cierre que no llego a su apertura sigue activo en waypoint_manager: la
+            # apertura del reintento esperaria detras de el.
+            self.cancelar(self.id_cierre)
+            self.id_cierre = None
         self.iniciar_secuencia([('pinza', self.apertura_abierta)] + self.pasos_vuelta(), REINTENTAR)
 
     def esperar_cubo(self):
