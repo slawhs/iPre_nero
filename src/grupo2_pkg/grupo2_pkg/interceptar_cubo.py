@@ -665,7 +665,10 @@ class InterceptarCubo(Node):
             y, v, _ = self.estimacion
             if v < self.v_min:
                 return  # cubo quieto o sin medir aun
-            restante = self.tiempo_hasta_intercepcion()
+            # El mismo restante que ve cierre_cb (con el ajuste): si aqui se usara el tiempo
+            # a secas, un ajuste positivo mayor que latencia_cierre adelantaria este aborto al
+            # punto de cierre y la pinza no cerraria nunca.
+            restante = self.tiempo_hasta_intercepcion() + self.ajuste_cierre(self.v_usada())
             if restante < 0.0:
                 self.terminar(
                     f'Tarde: el cubo ya paso y_encuentro (y = {self.y_actual():.3f} m) antes de '
