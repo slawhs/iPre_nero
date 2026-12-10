@@ -89,6 +89,7 @@
     tol_rot: 0.05               # rad
     pose_inicial: [0.0, -0.40, 0.0, 2.0, 0.0, 0.0, 0.0]   # rad, el primer movimiento solo sale desde aqui
     tol_pose_inicial: 0.05      # rad por articulacion
+    esperar_pose_inicial: true  # false: arranca desde donde este el brazo, sin esperar pose_inicial
     timeout: 45.0               # s, espera maxima por fase (el sobrevuelo tardo 20.4 s con max_step_joint 0.004)
 
     # ---------------- Solo interceptar_cubo (P2, sin pinza) ----------------

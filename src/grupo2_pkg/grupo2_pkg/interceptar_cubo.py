@@ -176,6 +176,7 @@ class InterceptarCubo(Node):
             # de donde parte el brazo (desde otra pose la muneca puede girar hacia un limite).
             'pose_inicial': [0.0, -0.40, 0.0, 2.0, 0.0, 0.0, 0.0],   # rad, joint1..7
             'tol_pose_inicial': 0.05,                 # rad, por articulacion
+            'esperar_pose_inicial': True,             # False: arranca desde donde este el brazo
             'timeout': 15.0,                          # s
             'margen_pasado': 0.05,                    # m tras y_int para darlo por perdido
             't_quieto': 1.0,                          # s quieto para darlo por interceptado
@@ -616,7 +617,7 @@ class InterceptarCubo(Node):
             listo = (self.ik_state is not None
                      and suscritos(self, self.waypoint_topic, 'waypoint_manager')
                      and suscritos(self, '/commands/cancel_waypoint', 'waypoint_manager'))
-            if listo and not self.en_pose_inicial():
+            if listo and self.esperar_pose_inicial and not self.en_pose_inicial():
                 if not self.aviso_pose_inicial:
                     self.get_logger().warn(
                         'Esperando que el brazo este en la pose inicial '

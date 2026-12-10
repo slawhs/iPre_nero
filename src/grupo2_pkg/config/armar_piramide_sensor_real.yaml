@@ -20,3 +20,4 @@
     primer_cubo: 1
     ultimo_cubo: 6
     max_reintentos: 5
+    esperar_pose_inicial: false    # arranca al instante desde donde este el brazo (no espera pose_inicial)
