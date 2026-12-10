@@ -33,6 +33,7 @@ from rclpy.executors import ExternalShutdownException
 from grupo2_interfaces.msg import IKState, Waypoint
 from rclpy.node import Node
 from rclpy.time import Time
+from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import JointState, Range
 
 
@@ -48,9 +49,9 @@ def suscritos(node, topic, *nombres):
 from std_msgs.msg import UInt16
 
 
-# Orientacion del pinch_site (x, y, z, w): pinza 30 grados inclinada hacia fuera,
+# Orientacion del pinch_site (roll, pitch, yaw, en grados): pinza 30 grados inclinada hacia fuera,
 # apertura a lo largo de la via (+Y). Alcanzable por la IK del brazo.
-Q_PINCH = (0.348125, 0.624359, -0.597027, 0.364065)
+RPY_PINCH_DEG = (-92.564, 60.493, -180.0)
 
 # Pose del pinch_site (centro de los dedos) sobre el cubo en y = 0 (cubo a
 # [-0.55, 0.0, 0.12] de base_link). Equivale a la antigua pose de link7
@@ -96,11 +97,12 @@ class InterceptarCubo(Node):
         p = {
             'waypoint_topic': '/commands/waypoints',
             'objetivo_pinch': list(OBJETIVO_PINCH),    # m, pose de bajada
-            'orientacion_pinch': list(Q_PINCH),       # x, y, z, w
-            # Orientacion intermedia para llegar al sobrevuelo (x, y, z, w). Ceros = sin paso
-            # intermedio. Sirve cuando ir directo a orientacion_pinch puede girar la muneca
+            'rpy_pinch': list(RPY_PINCH_DEG),         # grados: roll, pitch, yaw
+            # Orientacion intermedia (roll, pitch, yaw en grados) para llegar al sobrevuelo, solo
+            # si usar_aproximacion. Sirve cuando ir directo a rpy_pinch puede girar la muneca
             # hacia un limite articular (p. ej. pinza girada -90: joint7 cerca de -1.571).
-            'orientacion_aproximacion': [0.0, 0.0, 0.0, 0.0],
+            'usar_aproximacion': False,
+            'rpy_aproximacion': [0.0, 0.0, 0.0],      # grados
             'altura_sobrevuelo': 0.08,                # m sobre el objetivo
             'sensor_y': -0.90,                        # m, posicion del sensor en Y
             'medio_cubo': 0.02,                       # m, del frente al centro del cubo
@@ -459,13 +461,11 @@ class InterceptarCubo(Node):
         msg.command = comando
         return msg
 
-    def enviar_pose(self, pos, ori=None):
-        """Encola un movimiento del pinch_site a pos (orientacion_pinch salvo otra); devuelve su id."""
+    def enviar_pose(self, pos, rpy=None):
+        """Encola un movimiento del pinch_site a pos (rpy_pinch salvo otro, en grados); devuelve su id."""
         msg = self.nuevo_waypoint(Waypoint.COMMAND_MOVE)
-        msg.pose.position.x, msg.pose.position.y, msg.pose.position.z = map(float, pos)
-        (msg.pose.orientation.x, msg.pose.orientation.y,
-         msg.pose.orientation.z, msg.pose.orientation.w) = map(
-            float, self.orientacion_pinch if ori is None else ori)
+        msg.position.x, msg.position.y, msg.position.z = map(float, pos)
+        msg.roll, msg.pitch, msg.yaw = map(float, self.rpy_pinch if rpy is None else rpy)
         self.pub_waypoint.publish(msg)
         return msg.id
 
@@ -491,8 +491,8 @@ class InterceptarCubo(Node):
     def expirado(self):
         return time.monotonic() - self.t0 > self.timeout
 
-    def cerca_de(self, objetivo, ori=None, tol=None):
-        """True si ik_nero va hacia `objetivo` con orientacion `ori` (orientacion_pinch por
+    def cerca_de(self, objetivo, rpy=None, tol=None):
+        """True si ik_nero va hacia `objetivo` con orientacion `rpy` en grados (rpy_pinch por
         defecto) y ya esta a menos de tol_pos y tol_rot de esa pose."""
         if self.ik_state is None:
             return False
@@ -500,7 +500,8 @@ class InterceptarCubo(Node):
         t = self.ik_state.target
         objetivo_ik = (t.position.x, t.position.y, t.position.z)
         q_ik = np.array([t.orientation.x, t.orientation.y, t.orientation.z, t.orientation.w])
-        q = np.array(self.orientacion_pinch if ori is None else ori, dtype=float)
+        rpy = self.rpy_pinch if rpy is None else rpy
+        q = Rotation.from_euler('xyz', rpy, degrees=True).as_quat()
 
         if math.dist(objetivo_ik, objetivo) > 1e-6:
             return False  # el estado corresponde a otra pose
@@ -586,12 +587,12 @@ class InterceptarCubo(Node):
                 self.listo_desde = time.monotonic()
             if time.monotonic() - self.listo_desde >= 1.0:
                 self.enviar_gripper(self.apertura_abierta)
-                if np.linalg.norm(self.orientacion_aproximacion) > 0.5:
+                if self.usar_aproximacion:
                     # Primero al sobrevuelo con la orientacion intermedia, luego girar ahi mismo
-                    self.enviar_pose(self.sobrevuelo, self.orientacion_aproximacion)
+                    self.enviar_pose(self.sobrevuelo, self.rpy_aproximacion)
                     self.get_logger().info(
                         f'Aproximacion con orientacion intermedia '
-                        f'{np.round(self.orientacion_aproximacion, 4).tolist()}.')
+                        f'{list(self.rpy_aproximacion)} grados.')
                 self.enviar_pose(self.sobrevuelo)
                 self.get_logger().info(
                     f'Abriendo pinza a {100 * self.apertura_abierta:.0f} cm y sobrevolando '

@@ -35,7 +35,6 @@ setup(
             'calibrar_agarre = grupo2_pkg.calibrar_agarre:main',
             'calibrar_reposo = grupo2_pkg.calibrar_reposo:main',
             'armar_piramide_sensor = grupo2_pkg.armar_piramide_sensor:main',
-            'waypoint_sender = grupo2_pkg.waypoint_sender:main',
             'proximity_sensor_node = grupo2_pkg.proximity_sensor_node:main',
             'cubo_hil = grupo2_pkg.cubo_hil:main',
             'ik_nero = grupo2_pkg.ik_nero:main',

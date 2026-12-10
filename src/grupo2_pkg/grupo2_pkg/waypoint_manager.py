@@ -31,6 +31,7 @@ from rclpy.executors import ExternalShutdownException
 from geometry_msgs.msg import PoseStamped
 from grupo2_interfaces.msg import IKState, Waypoint
 from rclpy.node import Node
+from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Empty, UInt16
 
@@ -155,13 +156,18 @@ class WaypointManager(Node):
         waypoint = {"id": int(msg.id), "command": command}
 
         if command == COMMAND_MOVE:
-            p = msg.pose.position
-            o = msg.pose.orientation
+            p = msg.position
+
+            # El mensaje trae roll/pitch/yaw en grados; hacia ik_nero va un cuaternión (x, y, z, w)
+            roll = math.radians(msg.roll)
+            pitch = math.radians(msg.pitch)
+            yaw = math.radians(msg.yaw)
+            quat = Rotation.from_euler("xyz", [roll, pitch, yaw]).as_quat()
 
             waypoint["pos"] = (p.x, p.y, p.z)
-            waypoint["ori"] = (o.x, o.y, o.z, o.w)
+            waypoint["ori"] = (float(quat[0]), float(quat[1]), float(quat[2]), float(quat[3]))
 
-            detail = f"pos={waypoint['pos']} ori={waypoint['ori']}"
+            detail = f"pos={waypoint['pos']} rpy=({msg.roll:.1f}, {msg.pitch:.1f}, {msg.yaw:.1f}) deg"
         else:
             if msg.gripper_width < 0.0:
                 self.get_logger().warn(f"Apertura negativa ({msg.gripper_width}): comando descartado.")

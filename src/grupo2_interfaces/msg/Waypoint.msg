@@ -16,10 +16,17 @@ uint16 id
 # COMMAND_MOVE o COMMAND_GRIPPER
 string command
 
-# Pose del pinch_site (centro de los dedos de la pinza, site del modelo MuJoCo) en el marco
-# base_link. Solo se usa si command == COMMAND_MOVE. La resuelve ik_nero (/ik/desired_pose).
+# Posición del pinch_site (centro de los dedos de la pinza, site del modelo MuJoCo) en metros,
+# en el marco base_link. Solo se usa si command == COMMAND_MOVE. La resuelve ik_nero.
 # Ojo: ya no es la pose de link7 que reporta /feedback/tcp_pose (el pinch_site está ~13.5 cm adelante).
-geometry_msgs/Pose pose
+geometry_msgs/Point position
+
+# Orientación del pinch_site en GRADOS, en el marco base_link: roll gira sobre X, pitch sobre Y
+# y yaw sobre Z (ejes fijos, convención de ROS). waypoint_manager los pasa a radianes y a cuaternión.
+# Solo se usan si command == COMMAND_MOVE.
+float64 roll
+float64 pitch
+float64 yaw
 
 # Apertura total del gripper en metros. Solo se usa si command == COMMAND_GRIPPER.
 float64 gripper_width
