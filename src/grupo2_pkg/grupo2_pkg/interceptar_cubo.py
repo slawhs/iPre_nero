@@ -109,6 +109,11 @@ class InterceptarCubo(Node):
             'margen': 0.2,                            # s, adelanto extra
             'y_encuentro': -0.09,                     # m, donde el dedo delantero para el cubo
             'ventana': 1.0,                           # s de lecturas para el ajuste
+            # Modo linea: velocidad = promedio de n_velocidades tramos consecutivos de las
+            # lecturas de los primeros t_velocidades s desde que el cubo arranca (cerca del
+            # sensor la lectura es mejor). 0 o 1 = la velocidad del ajuste en curso.
+            'n_velocidades': 0,
+            't_velocidades': 2.0,                     # s
             'min_muestras': 4,
             'v_min': 0.01,                            # m/s, por debajo el cubo esta quieto
             'atipico': 0.03,                          # m, residuo para descartar lectura
@@ -129,11 +134,34 @@ class InterceptarCubo(Node):
             # sello de tiempo. Error proporcional a la velocidad: no lo corrige la calibracion
             # en estatico.
             'latencia_sensor': 0.0,                   # s
+            # Ajuste del cierre segun la velocidad estimada (esperar_abajo, ambos modos de sensor).
+            # Se suma a la llegada estimada: dt = ajuste_t + ajuste_k * v + ajuste_dist / v
+            # (positivo = cerrar mas tarde). ajuste_dist es un error fijo de posicion (pesa mas
+            # lento); ajuste_k un error que crece con la velocidad.
+            'ajuste_velocidad': False,
+            'ajuste_t': 0.0,                          # s
+            'ajuste_k': 0.0,                          # s por m/s
+            'ajuste_dist': 0.0,                       # m
             # Calibracion del punto de agarre (calibrar_agarre): lectura del sensor con el cubo
             # entre los dedos. Si existe y es del mismo objetivo_pinch, fija sensor_y para que
             # esa lectura sea y_encuentro.
             'usar_calibracion': False,
             'archivo_calibracion': '~/.ros/grupo2/calibracion_agarre.yaml',
+            # Modo del sensor:
+            #   'linea'   : al inicio de la cinta mirando en +Y, mide la distancia al cubo
+            #               (sensor_y, y_max_medida, ventana...).
+            #   'lateral' : al costado de la cinta, antes del punto de agarre, mirando a
+            #               traves de ella. Mide cuanto tarda el cubo en pasar por el haz:
+            #               v = largo_efectivo / tiempo tapado, y con el centro del paso y la
+            #               distancia al agarre predice la llegada. Solo con esperar_abajo.
+            'modo_sensor': 'linea',
+            'sensor_lateral_y': 0.175,                # m, y del haz (10 cm antes de y_encuentro)
+            'largo_efectivo': 0.05,                   # m, largo del cubo en la cinta + ancho del haz
+            'umbral_deteccion': 0.03,                 # m bajo el reposo para contar "cubo" (sin lectura de cubo)
+            'lecturas_flanco': 2,                     # lecturas seguidas para aceptar entrada/salida
+            't_paso_max': 3.0,                        # s, mas tapado que esto = algo quieto en el haz
+            'v_max': 1.0,                             # m/s
+            'archivo_reposo': '~/.ros/grupo2/calibracion_sensor_lateral.yaml',
             # El primer movimiento solo sale desde la pose inicial: el camino de la IK depende
             # de donde parte el brazo (desde otra pose la muneca puede girar hacia un limite).
             'pose_inicial': [0.0, -0.40, 0.0, 2.0, 0.0, 0.0, 0.0],   # rad, joint1..7
@@ -151,8 +179,61 @@ class InterceptarCubo(Node):
         self.altura = float(self.altura_sobrevuelo)
         self.sobrevuelo = self.objetivo + np.array([0.0, 0.0, self.altura])
         self.y_int = float(self.y_encuentro)
-        if self.usar_calibracion:
+        if self.modo_sensor not in ('linea', 'lateral'):
+            raise ValueError(f"modo_sensor debe ser 'linea' o 'lateral', no '{self.modo_sensor}'")
+        self.lateral = self.modo_sensor == 'lateral'
+        if self.lateral:
+            if not self.esperar_abajo:
+                raise ValueError("modo_sensor 'lateral' necesita esperar_abajo: true")
+            self.cargar_reposo()
+        elif self.usar_calibracion:
             self.aplicar_calibracion()
+        self.reiniciar_medida()
+
+    def cargar_reposo(self):
+        """Umbral del sensor lateral desde calibrar_reposo (lectura sin cubo y, si hay, con cubo)."""
+        ruta = os.path.expanduser(self.archivo_reposo)
+        if not os.path.exists(ruta):
+            self.umbral_lateral = None
+            self.get_logger().error(
+                f'modo_sensor lateral sin calibracion de reposo ({ruta}): corre '
+                f'calibrar_reposo_real.sh. No se detectara ningun cubo.')
+            return
+        with open(ruta) as f:
+            cal = yaml.safe_load(f)
+        reposo, cubo = cal.get('rango_reposo'), cal.get('rango_cubo')
+        if reposo is not None and cubo is not None:
+            self.umbral_lateral = (reposo + cubo) / 2
+        elif reposo is not None:
+            self.umbral_lateral = reposo - self.umbral_deteccion
+        elif cubo is not None:
+            self.umbral_lateral = cubo + 2 * self.umbral_deteccion
+        else:
+            self.umbral_lateral = math.inf      # reposo sin eco: cualquier eco es el cubo
+        objetivo_cal = np.array(cal.get('objetivo_pinch', self.objetivo), dtype=float)
+        if np.linalg.norm(objetivo_cal - self.objetivo) > 0.005:
+            self.get_logger().warn(
+                f'Reposo medido con la pinza en {objetivo_cal.tolist()}, ahora {self.objetivo.tolist()}: '
+                f'si la pinza esta en el haz, el reposo cambio. Recalibra.')
+        self.get_logger().info(
+            f'Sensor lateral en y = {self.sensor_lateral_y:.3f} ({1000 * (self.y_int - self.sensor_lateral_y):.0f} mm '
+            f'antes del agarre). Reposo {reposo} m, cubo {cubo} m (calibracion del {cal.get("fecha", "?")}): '
+            f'cubo = lectura < {self.umbral_lateral:.3f} m. v = {self.largo_efectivo:.3f} m / tiempo tapado.')
+
+    def reiniciar_medida(self):
+        """Olvida las lecturas anteriores (cada cubo nuevo)."""
+        self.muestras = deque()
+        self.estimacion = None
+        self.t_arranque = None          # (linea) primera estimacion con el cubo en marcha
+        self.muestras_cubo = []         # (t, y) desde t_arranque, para promediar velocidades
+        self.v_promedio = None
+        self.lat_estado = 'inicio'      # inicio -> libre -> cubo -> libre ...
+        self.lat_n = 0                  # lecturas seguidas del estado contrario
+        self.lat_t_ultima = None        # ultima lectura del estado actual
+        self.lat_t_flanco = None        # instante estimado del flanco en curso
+        self.lat_t_entrada = None
+        self.llegada_lateral = None     # (t_llegada, v) en reloj ROS
+        self.lat_aviso_quieto = False
 
     def aplicar_calibracion(self):
         ruta = os.path.expanduser(self.archivo_calibracion)
@@ -237,6 +318,10 @@ class InterceptarCubo(Node):
             abs(q - q0) for q, q0 in zip(self.q_brazo, self.pose_inicial)) < self.tol_pose_inicial
 
     def proximity_cb(self, msg):
+        if self.lateral:
+            if self.fase == MEDIR:
+                self.lateral_cb(msg)
+            return
         if not (msg.min_range < msg.range < msg.max_range):
             return  # sin eco
         t = Time.from_msg(msg.header.stamp).nanoseconds * 1e-9 - self.latencia_sensor
@@ -247,6 +332,92 @@ class InterceptarCubo(Node):
         while self.muestras and t - self.muestras[0][0] > self.ventana:
             self.muestras.popleft()
         self.estimacion = self.ajustar()
+        if self.n_velocidades > 1 and self.fase == MEDIR and self.v_promedio is None:
+            if self.t_arranque is None and self.estimacion is not None and self.estimacion[1] >= self.v_min:
+                # Desde aqui: en la ventana anterior aun hay lecturas del cubo quieto.
+                self.t_arranque = t
+                self.muestras_cubo = [(t, y)]
+            elif self.t_arranque is not None:
+                self.muestras_cubo.append((t, y))
+                if t - self.t_arranque >= self.t_velocidades:
+                    self.promediar_velocidades()
+
+    def promediar_velocidades(self):
+        """Velocidad = promedio de n_velocidades tramos de las lecturas desde el arranque."""
+        if self.v_promedio is not None or len(self.muestras_cubo) < 2:
+            return
+        t, y = np.array(self.muestras_cubo).T
+        fin = min(t[-1], self.t_arranque + self.t_velocidades)
+        bordes = np.linspace(self.t_arranque, fin, self.n_velocidades + 1)
+        vs = []
+        for a, b in zip(bordes[:-1], bordes[1:]):
+            m = (t >= a) & (t <= b)
+            if m.sum() >= self.min_muestras:
+                vs.append(float(np.polyfit(t[m] - t[m][-1], y[m], 1)[0]))
+        if not vs:
+            return
+        self.v_promedio = float(np.mean(vs))
+        self.get_logger().info(
+            f'Velocidad del cubo: {len(vs)} tramos en {fin - self.t_arranque:.2f} s -> '
+            + ', '.join(f'{v:.3f}' for v in vs) + f' m/s, promedio {self.v_promedio:.3f} m/s.')
+
+    def v_usada(self):
+        """Velocidad para predecir la llegada: el promedio si ya esta, si no la del ajuste."""
+        return self.v_promedio if self.v_promedio is not None else self.estimacion[1]
+
+    def lateral_cb(self, msg):
+        """Sensor lateral: flancos de entrada y salida del cubo en el haz."""
+        if self.umbral_lateral is None or self.llegada_lateral is not None:
+            return
+        t = Time.from_msg(msg.header.stamp).nanoseconds * 1e-9 - self.latencia_sensor
+        eco = msg.min_range < msg.range < msg.max_range
+        tapado = eco and msg.range < self.umbral_lateral
+        if self.lat_estado == 'inicio':
+            # Primero lecturas de reposo: un cubo ya metido en el haz no se puede cronometrar.
+            self.lat_n = self.lat_n + 1 if not tapado else 0
+            self.lat_t_ultima = t
+            if self.lat_n >= self.lecturas_flanco:
+                self.lat_estado, self.lat_n = 'libre', 0
+            return
+        cambio = tapado if self.lat_estado == 'libre' else not tapado
+        if not cambio:
+            self.lat_n = 0
+            self.lat_t_ultima = t
+            if (self.lat_estado == 'cubo' and not self.lat_aviso_quieto
+                    and t - self.lat_t_entrada > self.t_paso_max):
+                self.lat_aviso_quieto = True
+                self.get_logger().warn(
+                    f'Algo lleva mas de {self.t_paso_max:.1f} s quieto en el haz ({msg.range:.3f} m): '
+                    f'se ignora hasta que salga.')
+            return
+        if self.lat_n == 0:
+            # Flanco entre la ultima lectura del estado anterior y la primera del nuevo.
+            self.lat_t_flanco = t if self.lat_t_ultima is None else (self.lat_t_ultima + t) / 2
+        self.lat_n += 1
+        if self.lat_n < self.lecturas_flanco:
+            return
+        self.lat_n = 0
+        self.lat_t_ultima = t
+        if self.lat_estado == 'libre':
+            self.lat_estado = 'cubo'
+            self.lat_t_entrada = self.lat_t_flanco
+            self.lat_aviso_quieto = False
+            self.get_logger().info(f'Sensor lateral: cubo entra en el haz ({msg.range:.3f} m).')
+            return
+        self.lat_estado = 'libre'
+        paso = self.lat_t_flanco - self.lat_t_entrada
+        v = self.largo_efectivo / paso if paso > 0 else math.inf
+        if paso > self.t_paso_max or not self.v_min <= v <= self.v_max:
+            self.get_logger().warn(
+                f'Sensor lateral: paso de {paso:.3f} s (v = {v:.3f} m/s) fuera de rango: se ignora.')
+            return
+        centro = (self.lat_t_entrada + self.lat_t_flanco) / 2
+        llegada = centro + (self.y_int - self.sensor_lateral_y) / v
+        self.llegada_lateral = (llegada, v)
+        ahora = self.get_clock().now().nanoseconds * 1e-9
+        self.get_logger().info(
+            f'Sensor lateral: cubo tapo el haz {1000 * paso:.0f} ms -> v = {v:.3f} m/s, llega al agarre '
+            f'en {llegada - ahora:.3f} s.')
 
     # ========================================================
     # ESTIMACION DEL CUBO
@@ -267,13 +438,14 @@ class InterceptarCubo(Node):
 
     def tiempo_hasta_intercepcion(self):
         """Segundos hasta que el cubo llega a y_int, contados desde ahora."""
-        y, v, t = self.estimacion
+        y, _, t = self.estimacion
+        v = self.v_usada()
         edad = self.get_clock().now().nanoseconds * 1e-9 - t
         return (self.y_int - y) / v - edad
 
     def y_actual(self):
-        y, v, t = self.estimacion
-        return y + v * (self.get_clock().now().nanoseconds * 1e-9 - t)
+        y, _, t = self.estimacion
+        return y + self.v_usada() * (self.get_clock().now().nanoseconds * 1e-9 - t)
 
     # ========================================================
     # ORDENES
@@ -346,19 +518,51 @@ class InterceptarCubo(Node):
         (self.get_logger().warn if aviso else self.get_logger().info)(mensaje)
         self.fase = FIN
 
+    def ajuste_cierre(self, v):
+        """s que se suman a la llegada estimada (ajuste_velocidad)."""
+        if not self.ajuste_velocidad or v <= 0:
+            return 0.0
+        return self.ajuste_t + self.ajuste_k * v + self.ajuste_dist / v
+
     def cierre_cb(self):
         """esperar_abajo: ordena el cierre latencia_cierre s antes de la llegada estimada."""
-        if not self.esperar_abajo or self.fase != MEDIR or self.estimacion is None:
+        if not self.esperar_abajo or self.fase != MEDIR:
             return
-        y, v, _ = self.estimacion
-        if v < self.v_min:
+        if self.lateral:
+            if self.llegada_lateral is None:
+                return
+            llegada, v = self.llegada_lateral
+            ajuste = self.ajuste_cierre(v)
+            restante = llegada + ajuste - self.get_clock().now().nanoseconds * 1e-9
+            if restante <= self.latencia_cierre:
+                self.t_orden_bajada = time.monotonic()
+                (self.get_logger().warn if restante < 0 else self.get_logger().info)(
+                    f'Cerrando: cubo a {v:.3f} m/s, llega en {restante:.3f} s (latencia_cierre '
+                    f'{self.latencia_cierre:.3f} s, ajuste {1000 * ajuste:+.0f} ms)' + ('. TARDE: acerca menos el sensor o sube su distancia.'
+                                                        if restante < 0 else '.'))
+                self.cambiar_fase(BAJAR)
+                self.al_bajar()
             return
-        restante = self.tiempo_hasta_intercepcion()
+        if self.estimacion is None:
+            return
+        if self.estimacion[1] < self.v_min:
+            return
+        if self.n_velocidades > 1 and self.v_promedio is None and self.t_arranque is not None:
+            # El cubo salio de la zona de medida antes de t_velocidades: promediar lo que hay.
+            ahora = self.get_clock().now().nanoseconds * 1e-9
+            if ahora - self.estimacion[2] > 0.1:
+                self.promediar_velocidades()
+        v = self.v_usada()
+        ajuste = self.ajuste_cierre(v)
+        restante = self.tiempo_hasta_intercepcion() + ajuste
         if restante <= self.latencia_cierre:
             self.t_orden_bajada = time.monotonic()
+            fuente = ('promedio' if self.v_promedio is not None
+                      else 'ajuste en curso, sin promedio aun' if self.n_velocidades > 1 else 'ajuste')
             self.get_logger().info(
-                f'Cerrando: cubo en y = {self.y_actual():.3f} m a {v:.3f} m/s, '
-                f'llega en {restante:.3f} s (latencia_cierre {self.latencia_cierre:.3f} s).')
+                f'Cerrando: cubo en y = {self.y_actual():.3f} m a {v:.3f} m/s ({fuente}), '
+                f'llega en {restante:.3f} s (latencia_cierre {self.latencia_cierre:.3f} s, '
+                f'ajuste {1000 * ajuste:+.0f} ms).')
             self.cambiar_fase(BAJAR)   # la pinza ya esta abajo
             self.al_bajar()
 
@@ -404,6 +608,7 @@ class InterceptarCubo(Node):
             espera = self.objetivo if self.esperar_abajo else self.sobrevuelo
             if abierta and self.cerca_de(espera):
                 self.get_logger().info('En posicion. Midiendo el cubo con el sensor...')
+                self.reiniciar_medida()
                 self.cambiar_fase(MEDIR)
             elif self.expirado():
                 self.terminar(

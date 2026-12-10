@@ -77,7 +77,8 @@ def nodos(context, *args, **kwargs):
     ]
     if sensor:
         acciones.append(Node(package='grupo2_pkg', executable='proximity_sensor_node',
-                             output='screen', parameters=[{'port': arg('sensor_port')}]))
+                             output='screen', parameters=[{'port': arg('sensor_port'),
+                                                           'mediana': int(arg('mediana'))}]))
     return acciones
 
 
@@ -91,6 +92,8 @@ def generate_launch_description():
                               description='Lanzar proximity_sensor_node (Arduino por USB)'),
         DeclareLaunchArgument('sensor_port', default_value='/dev/ttyACM0',
                               description='Puerto serie del Arduino del sensor'),
+        DeclareLaunchArgument('mediana', default_value='3',
+                              description='Filtro de mediana del sensor: lecturas por ventana (impar, 1 = sin filtro)'),
         DeclareLaunchArgument('alpha', default_value='',
                               description='ik_nero: sobrescribe alpha de ik_nero.yaml (vacio = yaml)'),
         DeclareLaunchArgument('max_step_joint', default_value='',

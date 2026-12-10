@@ -18,6 +18,7 @@ Parada por software: ros2 topic pub --once /commands/estop std_msgs/msg/Empty '{
 Ejemplos:
   ros2 launch grupo2_pkg recoger_cubo_real.launch.py
   ros2 launch grupo2_pkg recoger_cubo_real.launch.py record:=false
+  ros2 launch grupo2_pkg recoger_cubo_real.launch.py ajuste_k:=0.2 ajuste_dist:=0.005   # cerrar mas tarde segun v
 """
 
 import os
@@ -54,8 +55,15 @@ def nodos(context, *args, **kwargs):
         acciones.append(ExecuteProcess(cmd=['ros2', 'bag', 'record', '-o', bag, *BAG_TOPICS],
                                        output='screen'))
 
+    # modo_sensor:= sobrescribe el del yaml (vacio = el del yaml)
+    extra = [{'modo_sensor': arg('modo_sensor')}] if arg('modo_sensor') else []
+    # ajuste_t/ajuste_k/ajuste_dist:= activan ajuste_velocidad con ese valor (vacio = el del yaml)
+    ajuste = {k: float(arg(k)) for k in ('ajuste_t', 'ajuste_k', 'ajuste_dist') if arg(k)}
+    if ajuste:
+        extra.append({'ajuste_velocidad': True, **ajuste})
+        acciones.append(LogInfo(msg=f'[{ROUTINE}_real] Ajuste del cierre por velocidad: {ajuste}'))
     acciones.append(Node(package='grupo2_pkg', executable=ROUTINE, output='screen',
-                         parameters=[os.path.join(config, ROUTINE_PARAMS)]))
+                         parameters=[os.path.join(config, ROUTINE_PARAMS), *extra]))
     return acciones
 
 
@@ -65,5 +73,14 @@ def generate_launch_description():
                               description='Grabar un rosbag de la corrida'),
         DeclareLaunchArgument('bag_dir', default_value='~/nero_bags',
                               description='Carpeta donde se guardan los bags'),
+        DeclareLaunchArgument('modo_sensor', default_value='', choices=['', 'linea', 'lateral'],
+                              description="Sensor: 'linea' (al inicio de la cinta) o 'lateral' "
+                                          "(al costado, antes del agarre). Vacio = el del yaml"),
+        DeclareLaunchArgument('ajuste_t', default_value='',
+                              description='s fijos sumados a la llegada (activa ajuste_velocidad; vacio = yaml)'),
+        DeclareLaunchArgument('ajuste_k', default_value='',
+                              description='s por m/s sumados a la llegada (activa ajuste_velocidad; vacio = yaml)'),
+        DeclareLaunchArgument('ajuste_dist', default_value='',
+                              description='m de error fijo: suma ajuste_dist / v s (activa ajuste_velocidad; vacio = yaml)'),
         OpaqueFunction(function=nodos),
     ])

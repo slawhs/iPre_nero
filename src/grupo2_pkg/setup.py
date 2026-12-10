@@ -33,6 +33,7 @@ setup(
             'interceptar_cubo = grupo2_pkg.interceptar_cubo:main',
             'recoger_cubo = grupo2_pkg.recoger_cubo:main',
             'calibrar_agarre = grupo2_pkg.calibrar_agarre:main',
+            'calibrar_reposo = grupo2_pkg.calibrar_reposo:main',
             'armar_piramide_sensor = grupo2_pkg.armar_piramide_sensor:main',
             'waypoint_sender = grupo2_pkg.waypoint_sender:main',
             'proximity_sensor_node = grupo2_pkg.proximity_sensor_node:main',

@@ -29,7 +29,6 @@ import time
 import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException
-from sensor_msgs.msg import JointState
 from std_msgs.msg import UInt8
 
 from grupo2_pkg.interceptar_cubo import FIN, MEDIR
@@ -124,11 +123,7 @@ class ArmarPiramideSensor(RecogerCubo):
             else:
                 # Directo a la pinza (como el cierre): por la cola, waypoint_manager aborta la rutina
                 # entera si la pinza no llega a la apertura en 10 s.
-                msg = JointState()
-                msg.header.stamp = self.get_clock().now().to_msg()
-                msg.name = ['gripper']
-                msg.position = [float(paso[1])]
-                self.pub_gripper_directo.publish(msg)
+                self.pinza_directa(paso[1])
                 if paso[1] >= self.umbral_abierto:
                     self.cargando = False
             self.paso_enviado = True
@@ -192,8 +187,7 @@ class ArmarPiramideSensor(RecogerCubo):
         self.iniciar_secuencia([('pinza', self.apertura_abierta)] + self.pasos_vuelta(), REINTENTAR)
 
     def esperar_cubo(self):
-        self.muestras.clear()
-        self.estimacion = None
+        self.reiniciar_medida()
         self.t_cierre = None
         self.cambiar_fase(MEDIR)
         self.get_logger().info(

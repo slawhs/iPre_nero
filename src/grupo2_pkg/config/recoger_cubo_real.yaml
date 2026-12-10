@@ -1,27 +1,94 @@
-# recoger_cubo en el brazo real (recoger_cubo_real.launch.py).
-# Valores iniciales = los de simulacion (recoger_cubo.py / interceptar_cubo.py).
-# PENDIENTE: medir en el montaje real y corregir aqui. Marco: base_link.
+# recoger_cubo en el brazo real (recoger_cubo_real.launch.py). TODOS sus parametros estan
+# aqui, con el valor que se usa: para depurar, cambiar este archivo y relanzar la rutina
+# (no hace falta compilar: el install enlaza a este archivo).
+# armar_piramide_sensor_real.launch.py carga tambien este archivo (el agarre es el mismo) y
+# encima armar_piramide_sensor_real.yaml (solo la piramide).
+# La velocidad del BRAZO no esta aqui: es max_step_joint de ik_nero.yaml (lo carga nero_base).
+# El filtro de mediana del sensor tampoco: nero_base.launch.py mediana:=3.
+# Marco: base_link, metros, segundos, radianes.
 /**:
   ros__parameters:
+
+    # ---------------- Punto de agarre ----------------
     objetivo_pinch: [-0.34, 0.275, 0.115]                    # m, pinza al agarrar (ajustado en el brazo real: x -0.25 -> -0.29 -> -0.34; z 0.10 -> 0.115:
                                                              #    las puntas de los dedos bajan 38 mm bajo el pinch y a 0.10 chocaban con la cinta (banda a 0.07)).
                                                              #    Dedos perpendiculares a la cinta (a lo largo de x) solo alcanzan con |y| >= ~0.2:
-                                                             #    en y = 0 joint6 llega al limite. Sim: sobrevuelo 0.18 / agarre 0.10 / levantar 0.20 OK.
+                                                             #    en y = 0 joint6 llega al limite.
     orientacion_pinch: [0.707107, 0.0, -0.707107, 0.0]      # x, y, z, w: pinza vertical girada 180 en z, dedos a lo largo de x.
                                                              #    En +y solo alcanza esta (margen 0.28 rad); sin girar (Q_CINTA) joint6 llega al limite.
-    orientacion_aproximacion: [0.0, 0.0, 0.0, 0.0]          # sin paso intermedio: directo desde la pose inicial (4/4 en sim)
-    altura_sobrevuelo: 0.08     # m sobre objetivo_pinch mientras mide
-    sensor_y: -0.339            # m, = y_encuentro 0.275 - lectura con el cubo en el punto de agarre 0.594 - medio_cubo 0.02. Medido 2026-12-09
-    y_encuentro: 0.275          # m, centro de la pinza (= objetivo_pinch y)
-    y_max_medida: 0.215         # m, lecturas mas alla se ignoran (6 cm antes de y_encuentro: el dedo tapa el eco)
-    t_bajada: 1.40              # s, duracion real de la bajada en el brazo (medida: "Bajada real: 1.40 s")
-    timeout: 45.0               # s, espera maxima por fase. 15 s no alcanza: en el brazo real el sobrevuelo tardo 20.4 s (max_step_joint 0.004)
-    margen: 0.10                # s, adelanto extra de la bajada (negativo = bajar mas tarde)
-    esperar_abajo: true         # baja al punto de agarre antes del cubo y espera abierta; solo se cronometra el cierre
-    latencia_cierre: 0.12       # s, orden de cierre -> dedos tocan el cubo (de los bags: ~0.1-0.15 s; cada corrida lo mide: 'Latencia del cierre')
-    latencia_sensor: 0.0        # s, antiguedad de cada lectura (se resta del sello); error proporcional a la velocidad
-    usar_calibracion: true      # sensor_y sale de calibrar_agarre_real.sh (cubo entre los dedos) si es del mismo objetivo_pinch
+    orientacion_aproximacion: [0.0, 0.0, 0.0, 0.0]          # paso intermedio al ir al sobrevuelo (ceros = sin paso intermedio)
+    altura_sobrevuelo: 0.08     # m sobre objetivo_pinch antes de bajar
+    altura_levantar: 0.10       # m que sube con el cubo
+    y_encuentro: 0.275          # m, y del centro de la pinza (= objetivo_pinch y): donde se agarra el cubo
+
+    # ---------------- Cuando cerrar ----------------
+    esperar_abajo: true         # true: baja ANTES del cubo y espera abierta; solo se cronometra el cierre.
+                                #    false: espera arriba y la bajada se cronometra (t_bajada + margen)
+    latencia_cierre: 0.12       # s, orden de cierre -> dedos tocan el cubo. Se cierra esto antes de la llegada
+                                #    estimada. Cada corrida lo mide: log 'Latencia del cierre: ... a los X ms'.
+                                #    Cierra tarde -> subir; cierra temprano -> bajar
+    latencia_sensor: 0.0        # s, antiguedad de cada lectura (se resta de su sello). Error proporcional a la velocidad
+    ajuste_velocidad: false     # true: suma a la llegada estimada dt = ajuste_t + ajuste_k * v + ajuste_dist / v
+                                #    (v = velocidad estimada del cubo; dt > 0 = cerrar mas tarde). Sale en el log 'ajuste +X ms'
+    ajuste_t: 0.0               # s, fijo
+    ajuste_k: 0.0               # s por m/s: crece con la velocidad (p. ej. 0.2 -> +20 ms a 0.1 m/s, +60 ms a 0.3 m/s)
+    ajuste_dist: 0.0            # m, error fijo de posicion: pesa mas a baja velocidad (p. ej. 0.005 -> +50 ms a 0.1 m/s)
+    t_bajada: 1.40              # s, (esperar_abajo false) duracion real de la bajada (log 'Bajada real')
+    margen: 0.10                # s, (esperar_abajo false) adelanto extra de la bajada
+    adelanto_cierre: 0.0        # s, (esperar_abajo false) cerrar antes de terminar de bajar
+    retraso_cierre: 0.0         # s, (esperar_abajo false) esperar abajo antes de cerrar
+
+    # ---------------- Sensor ----------------
+    modo_sensor: linea          # 'linea': al inicio de la cinta mirando en +y (mide la distancia al cubo).
+                                # 'lateral': al costado de la cinta, antes del agarre, mirando al brazo (mide
+                                #    cuanto tarda el cubo en cruzar el haz). Tambien: launch modo_sensor:=lateral
+
+    # modo 'linea'
+    usar_calibracion: true      # sensor_y sale de calibrar_agarre_real.sh si es del mismo objetivo_pinch
     archivo_calibracion: ~/.ros/grupo2/calibracion_agarre.yaml
-    adelanto_cierre: 0.0        # s, (sin esperar_abajo) cerrar antes de llegar abajo
-    retraso_cierre: 0.0         # s, (sin esperar_abajo) esperar abajo antes de cerrar
-    altura_levantar: 0.10       # m
+    sensor_y: -0.339            # m, y del sensor (si no hay calibracion). Medido 2026-12-09
+    medio_cubo: 0.02            # m, de la cara del cubo a su centro (con calibracion se cancela)
+    y_max_medida: 0.215         # m, lecturas de un cubo mas alla se ignoran (el dedo tapa el eco)
+    ventana: 1.0                # s de lecturas para ajustar posicion y velocidad (mas corto = sigue mejor un cubo que frena)
+    n_velocidades: 3            # velocidad = promedio de 3 tramos de los primeros t_velocidades s desde que el cubo
+                                #    arranca (cerca del sensor la lectura es mejor). 0 o 1 = la del ajuste en curso
+    t_velocidades: 2.0          # s; si el cubo deja la zona de medida antes, se reparte lo que haya
+    min_muestras: 4             # lecturas minimas para el ajuste
+    atipico: 0.03               # m, residuo para descartar una lectura del ajuste
+
+    # modo 'lateral'
+    archivo_reposo: ~/.ros/grupo2/calibracion_sensor_lateral.yaml   # de calibrar_reposo_real.sh
+    sensor_lateral_y: 0.175     # m, y del haz: MEDIR con cinta metrica (aqui 10 cm antes de y_encuentro)
+    largo_efectivo: 0.05        # m, largo del cubo en la cinta + ancho del haz. v = largo_efectivo / tiempo tapado.
+                                #    Si la v del log sale alta/baja frente a la real, ajustar aqui
+    umbral_deteccion: 0.03      # m bajo el reposo para contar "cubo" (solo si la calibracion no tiene rango_cubo)
+    lecturas_flanco: 2          # lecturas seguidas para aceptar que el cubo entro/salio del haz
+    t_paso_max: 3.0             # s, tapado mas que esto = algo quieto en el haz (se ignora)
+
+    # ambos modos
+    v_min: 0.01                 # m/s, mas lento = cubo quieto
+    v_max: 1.0                  # m/s, (lateral) mas rapido = lectura erronea
+
+    # ---------------- Pinza ----------------
+    apertura_abierta: 0.10      # m, apertura al esperar el cubo
+    umbral_abierto: 0.085       # m, apertura minima para darla por abierta
+    apertura_cerrada: 0.0       # m, orden de cierre
+    ancho_min: 0.03             # m, cerro mas que esto = no hay cubo ('NO AGARRADO')
+    ancho_max: 0.065            # m, apertura maxima con el cubo agarrado (cubo de 5 cm: ~4.4-5 cm)
+    estable: 0.005              # m, variacion maxima de apertura para dar el agarre por estable
+    t_estable: 0.5              # s, tiempo con la apertura estable
+    periodo_repetir_pinza: 0.04 # s, la orden directa a la pinza se repite hasta que responde (el driver a veces ignora una)
+    t_repetir_pinza: 2.0        # s, maximo repitiendo
+
+    # ---------------- Llegada a las poses y esperas ----------------
+    tol_pos: 0.015              # m, error de pinza para dar una pose por alcanzada
+    tol_rot: 0.05               # rad
+    pose_inicial: [0.0, -0.40, 0.0, 2.0, 0.0, 0.0, 0.0]   # rad, el primer movimiento solo sale desde aqui
+    tol_pose_inicial: 0.05      # rad por articulacion
+    timeout: 45.0               # s, espera maxima por fase (el sobrevuelo tardo 20.4 s con max_step_joint 0.004)
+
+    # ---------------- Solo interceptar_cubo (P2, sin pinza) ----------------
+    margen_pasado: 0.05         # m tras y_encuentro para darlo por perdido
+    t_quieto: 1.0               # s quieto para darlo por interceptado
+    tol_bloqueo: 0.03           # m alrededor de y_encuentro
+    waypoint_topic: /commands/waypoints

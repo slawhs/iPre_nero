@@ -132,10 +132,14 @@ def main():
     parser.add_argument('--cinta-z', type=float, default=CINTA_Z)
     parser.add_argument('--y-entrada', type=float, default=Y_ENTRADA)
     parser.add_argument('--y-fin', type=float, default=Y_FIN)
+    parser.add_argument('--proximity-site', default='proximity_site',
+                        help='site del sensor simulado (p. ej. proximity_lateral_site)')
     args = parser.parse_args()
     if not 0.015 <= args.cube_speed <= 0.6:
         parser.error('cube-speed debe estar entre 0.015 y 0.6 m/s')
-    rclpy.init(args=[])
+    # Sensor a 40 Hz, como el Arduino (por defecto el simulado va a 5 Hz).
+    rclpy.init(args=['--ros-args', '-p', f'proximity.site:={args.proximity_site}',
+                     '-p', 'proximity.rate:=40.0'])
     bridge = CintaPiramideBridge(args.scene, args.cube_speed, args.cinta_x, args.cinta_z,
                                  args.y_entrada, args.y_fin)
     spin = threading.Thread(target=rclpy.spin, args=(bridge,), daemon=True)
