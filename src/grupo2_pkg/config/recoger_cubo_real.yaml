@@ -25,9 +25,13 @@
     # ---------------- Cuando cerrar ----------------
     esperar_abajo: true         # true: baja ANTES del cubo y espera abierta; solo se cronometra el cierre.
                                 #    false: espera arriba y la bajada se cronometra (t_bajada + margen)
-    latencia_cierre: 0.12       # s, orden de cierre -> dedos tocan el cubo. Se cierra esto antes de la llegada
+    latencia_cierre: 0.225      # s, orden de cierre -> dedos tocan el cubo. Se cierra esto antes de la llegada
                                 #    estimada. Cada corrida lo mide: log 'Latencia del cierre: ... a los X ms'.
-                                #    Cierra tarde -> subir; cierra temprano -> bajar
+                                #    Cierra tarde -> subir; cierra temprano -> bajar.
+                                #    Medido en el brazo real el 2026-12-10: 221, 221 y 231 ms (antes 0.12, la mitad:
+                                #    cerraba ~105 ms tarde, 7 mm a 0.07 m/s pero 22 mm a 0.21 m/s). No depende de la
+                                #    velocidad de la cinta. Unos 100 ms son el driver ignorando la primera orden de
+                                #    pinza (log 'La pinza respondio tras 2 envios').
     latencia_sensor: 0.0        # s, antiguedad de cada lectura (se resta de su sello). Error proporcional a la velocidad
     ajuste_velocidad: false     # true: suma a la llegada estimada dt = ajuste_t + ajuste_k * v + ajuste_dist / v
                                 #    (v = velocidad estimada del cubo; dt > 0 = cerrar mas tarde). Sale en el log 'ajuste +X ms'
