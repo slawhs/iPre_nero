@@ -31,7 +31,6 @@ setup(
             'waypoint_manager = grupo2_pkg.waypoint_manager:main',
             'interceptar_cubo = grupo2_pkg.interceptar_cubo:main',
             'recoger_cubo = grupo2_pkg.recoger_cubo:main',
-            'waypoint_sender = grupo2_pkg.waypoint_sender:main',
             'proximity_sensor_node = grupo2_pkg.proximity_sensor_node:main',
             'cubo_hil = grupo2_pkg.cubo_hil:main',
             'ik_nero = grupo2_pkg.ik_nero:main',
