@@ -55,6 +55,9 @@
                                 #    arranca (cerca del sensor la lectura es mejor). 0 o 1 = la del ajuste en curso
     t_velocidades: 2.0          # s; si el cubo deja la zona de medida antes, se reparte lo que haya
     min_muestras: 4             # lecturas minimas para el ajuste
+    lecturas_movimiento: 6      # el cubo esta "en marcha" cuando estas ultimas lecturas avanzan siempre...
+    avance_movimiento: 0.008    # m, ...y suman al menos esto. Antes no se mide velocidad ni se cierra
+    retroceso_movimiento: 0.002 # m, retroceso tolerado por paso (ruido)
     atipico: 0.03               # m, residuo para descartar una lectura del ajuste
 
     # modo 'lateral'

@@ -117,6 +117,13 @@ class InterceptarCubo(Node):
             'n_velocidades': 0,
             't_velocidades': 2.0,                     # s
             'min_muestras': 4,
+            # Modo linea: el cubo cuenta como "en marcha" solo cuando las ultimas
+            # lecturas_movimiento lecturas avanzan siempre (ningun paso retrocede mas de
+            # retroceso_movimiento) y en total avanzan al menos avance_movimiento. Antes de eso
+            # no se mide la velocidad ni se cierra; las lecturas del cubo quieto se descartan.
+            'lecturas_movimiento': 6,
+            'avance_movimiento': 0.008,               # m
+            'retroceso_movimiento': 0.002,            # m, ruido tolerado por paso
             'v_min': 0.01,                            # m/s, por debajo el cubo esta quieto
             'atipico': 0.03,                          # m, residuo para descartar lectura
             'apertura_abierta': 0.10,                 # m
@@ -333,16 +340,37 @@ class InterceptarCubo(Node):
         self.muestras.append((t, y))
         while self.muestras and t - self.muestras[0][0] > self.ventana:
             self.muestras.popleft()
+        if self.fase == MEDIR and self.t_arranque is None:
+            if not self.en_marcha():
+                self.estimacion = None   # quieto: ni velocidad ni cierre
+                return
+            # Arranque confirmado: se olvidan las lecturas del cubo quieto.
+            n = self.lecturas_movimiento
+            self.t_arranque = self.muestras[-n][0]
+            while self.muestras[0][0] < self.t_arranque:
+                self.muestras.popleft()
+            self.muestras_cubo = list(self.muestras)
+            ys = [m[1] for m in self.muestras]
+            self.get_logger().info(
+                f'Cubo en marcha: avanzo {1000 * (ys[-1] - ys[0]):.0f} mm en {n} lecturas '
+                f'({t - self.t_arranque:.2f} s). Midiendo velocidad.')
+            self.estimacion = self.ajustar()
+            return
         self.estimacion = self.ajustar()
-        if self.n_velocidades > 1 and self.fase == MEDIR and self.v_promedio is None:
-            if self.t_arranque is None and self.estimacion is not None and self.estimacion[1] >= self.v_min:
-                # Desde aqui: en la ventana anterior aun hay lecturas del cubo quieto.
-                self.t_arranque = t
-                self.muestras_cubo = [(t, y)]
-            elif self.t_arranque is not None:
-                self.muestras_cubo.append((t, y))
-                if t - self.t_arranque >= self.t_velocidades:
-                    self.promediar_velocidades()
+        if self.n_velocidades > 1 and self.fase == MEDIR and self.v_promedio is None and self.t_arranque is not None:
+            self.muestras_cubo.append((t, y))
+            if t - self.t_arranque >= self.t_velocidades:
+                self.promediar_velocidades()
+
+    def en_marcha(self):
+        """Las ultimas lecturas_movimiento lecturas avanzan siempre y suman avance_movimiento."""
+        n = self.lecturas_movimiento
+        if len(self.muestras) < n:
+            return False
+        ys = [m[1] for m in list(self.muestras)[-n:]]
+        pasos = np.diff(ys)
+        return bool(np.all(pasos >= -self.retroceso_movimiento)
+                    and ys[-1] - ys[0] >= self.avance_movimiento)
 
     def promediar_velocidades(self):
         """Velocidad = promedio de n_velocidades tramos de las lecturas desde el arranque."""
