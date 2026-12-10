@@ -34,9 +34,9 @@ from sensor_msgs.msg import JointState, Range
 from std_msgs.msg import UInt16
 
 
-# Orientacion del pinch_site (x, y, z, w): pinza 30 grados inclinada hacia fuera,
+# Orientacion del pinch_site (roll, pitch, yaw, en grados): pinza 30 grados inclinada hacia fuera,
 # apertura a lo largo de la via (+Y). Alcanzable por la IK del brazo.
-Q_PINCH = (0.348125, 0.624359, -0.597027, 0.364065)
+RPY_PINCH_DEG = (-92.564, 60.493, -180.0)
 
 # Pose del pinch_site (centro de los dedos) sobre el cubo en y = 0 (cubo a
 # [-0.55, 0.0, 0.12] de base_link). Equivale a la antigua pose de link7
@@ -79,7 +79,7 @@ class InterceptarCubo(Node):
         p = {
             'waypoint_topic': '/commands/waypoints',
             'objetivo_pinch': list(OBJETIVO_PINCH),    # m, pose de bajada
-            'orientacion_pinch': list(Q_PINCH),       # x, y, z, w
+            'rpy_pinch': list(RPY_PINCH_DEG),         # grados: roll, pitch, yaw
             'altura_sobrevuelo': 0.08,                # m sobre el objetivo
             'sensor_y': -0.90,                        # m, posicion del sensor en Y
             'medio_cubo': 0.02,                       # m, del frente al centro del cubo
@@ -186,9 +186,8 @@ class InterceptarCubo(Node):
     def enviar_pose(self, pos):
         """Encola un movimiento del pinch_site a pos; devuelve su id."""
         msg = self.nuevo_waypoint(Waypoint.COMMAND_MOVE)
-        msg.pose.position.x, msg.pose.position.y, msg.pose.position.z = map(float, pos)
-        (msg.pose.orientation.x, msg.pose.orientation.y,
-         msg.pose.orientation.z, msg.pose.orientation.w) = map(float, self.orientacion_pinch)
+        msg.position.x, msg.position.y, msg.position.z = map(float, pos)
+        msg.roll, msg.pitch, msg.yaw = map(float, self.rpy_pinch)
         self.pub_waypoint.publish(msg)
         return msg.id
 
