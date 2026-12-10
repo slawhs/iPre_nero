@@ -46,8 +46,8 @@
     # modo 'linea'
     usar_calibracion: true      # sensor_y sale de calibrar_agarre_real.sh si es del mismo objetivo_pinch
     archivo_calibracion: ~/.ros/grupo2/calibracion_agarre.yaml
-    sensor_y: -0.339            # m, y del sensor (si no hay calibracion). Medido 2026-12-09
-    medio_cubo: 0.02            # m, de la cara del cubo a su centro (con calibracion se cancela)
+    sensor_y: -0.344            # m, respaldo: y_encuentro 0.275 - lectura historica 0.594 - medio_cubo 0.025
+    medio_cubo: 0.025           # m, de la cara al centro de un cubo de 50 mm
     y_max_medida: 0.215         # m, lecturas de un cubo mas alla se ignoran (el dedo tapa el eco)
     ventana: 1.0                # s de lecturas para ajustar posicion y velocidad (mas corto = sigue mejor un cubo que frena)
     n_velocidades: 3            # velocidad = promedio de 3 tramos de los primeros t_velocidades s desde que el cubo
