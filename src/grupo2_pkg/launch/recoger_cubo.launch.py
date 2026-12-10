@@ -43,7 +43,7 @@ def generate_launch_description():
                               description='Lanzar RViz2 junto a MuJoCo'),
         DeclareLaunchArgument('hil', default_value='false', choices=['true', 'false'],
                               description='Hardware in the loop: el cubo sigue al sensor real por USB'),
-        DeclareLaunchArgument('sensor_port', default_value='/dev/ttyUSB0',
+        DeclareLaunchArgument('sensor_port', default_value='auto',
                               description='Puerto serie del Arduino del sensor (solo hil:=true)'),
         DeclareLaunchArgument('sensor_y', default_value='-0.90',
                               description='Posicion en la via (y mundo) del sensor real (solo hil:=true)'),

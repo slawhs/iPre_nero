@@ -5,7 +5,12 @@ Filtro de mediana por defecto (param mediana, impar; 1 = sin filtro): publica la
 de las ultimas `mediana` lecturas con el sello de tiempo de la lectura del MEDIO de la
 ventana, asi el retardo del filtro no desplaza los tiempos que usan las rutinas.
 Las lecturas sin filtrar salen en <topic>_crudo para depurar.
+
+port:=auto (defecto) prueba /dev/ttyUSB* y luego /dev/ttyACM* y usa el primero que manda
+lecturas: sirve igual el HC-SR04 (clon UNO, ttyUSB) que el URM37 (UNO R4, ttyACM).
 """
+import glob
+import time
 from collections import deque
 
 import rclpy
@@ -19,7 +24,7 @@ class ProximitySerialNode(Node):
     def __init__(self):
         super().__init__('proximity_serial_node')
 
-        self.declare_parameter('port', '/dev/ttyUSB0')  # Arduino UNO R4 WiFi
+        self.declare_parameter('port', 'auto')  # auto: el primer ttyUSB*/ttyACM* que mande lecturas
         self.declare_parameter('baud', 115200)
         self.declare_parameter('topic', 'proximity')
         self.declare_parameter('frame_id', 'proximity_link')
@@ -41,11 +46,37 @@ class ProximitySerialNode(Node):
             raise ValueError(f'mediana debe ser impar y >= 1 (es {n})')
         self.ventana = deque(maxlen=n)
 
+        if port == 'auto':
+            port = self.buscar_puerto(baud)
         self.ser = serial.Serial(port, baud, timeout=0)  # no bloqueante
         self.buffer = b''
         self.get_logger().info(f'Escuchando {port} @ {baud}; mediana de {n} lectura(s) en {topic}')
 
         self.create_timer(0.01, self.read_serial)  # 100 Hz
+
+    def buscar_puerto(self, baud, espera=3.0):
+        """Primer ttyUSB*/ttyACM* que manda una lectura numerica (el Arduino se reinicia al abrir)."""
+        puertos = sorted(glob.glob('/dev/ttyUSB*')) + sorted(glob.glob('/dev/ttyACM*'))
+        if not puertos:
+            raise RuntimeError('No hay ningun /dev/ttyUSB* ni /dev/ttyACM*: conecta el sensor.')
+        for p in puertos:
+            try:
+                with serial.Serial(p, baud, timeout=0.1) as ser:
+                    t0 = time.monotonic()
+                    while time.monotonic() - t0 < espera:
+                        linea = ser.readline().strip()
+                        try:
+                            float(linea.decode())
+                        except (ValueError, UnicodeDecodeError):
+                            continue
+                        self.get_logger().info(f'Sensor encontrado en {p} (puertos: {puertos}).')
+                        return p
+            except (serial.SerialException, OSError) as e:
+                self.get_logger().warn(f'{p}: no se pudo abrir ({e}).')
+                continue
+            self.get_logger().warn(f'{p}: sin lecturas en {espera:.0f} s.')
+        self.get_logger().warn(f'Ningun puerto mando lecturas; uso el primero, {puertos[0]}.')
+        return puertos[0]
 
     def read_serial(self):
         try:
