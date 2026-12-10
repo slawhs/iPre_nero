@@ -7,7 +7,8 @@
 /**:
   ros__parameters:
     alpha: 0.1                  # ganancia del paso de IK
-    max_step_joint: 0.016       # rad por ciclo (200 Hz -> 3.2 rad/s max). 0.004 era lento: sobrevuelo de recoger_cubo en 20.4 s
+    max_step_joint: 0.03        # rad por ciclo (200 Hz -> 6.0 rad/s max). Probado en el brazo real.
+                                #    0.004 era lento: sobrevuelo de recoger_cubo en 20.4 s; con 0.016, 8.7 s
     waypoint_timeout: 0.3       # s sin /ik/desired_pose antes de frenar
     error_pos_th: 0.004         # m
     error_rot_th: 0.02          # rad
