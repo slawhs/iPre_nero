@@ -61,6 +61,10 @@ class EstimadorCubosSensor(Node):
             'puerta': 0.04,          # m, distancia máxima a la predicción para asociar una medida
             't_perdida': 1.5,        # s sin medidas para descartar una pista que nunca fue válida
             'tasa': 50.0,            # Hz de /cbf/obstaculos
+            'un_cubo': True,         # solo 1 cubo a la vez: hasta que sale, no se detecta otro
+            'y_brazo': 0.0,          # m, y de la pinza sobre la cinta
+            'margen_brazo': 0.12,    # m: el cubo solo se corrige con medidas hasta y_brazo - margen;
+                                     #    se quita al pasar y_brazo + margen (ya pasó la CBF)
         }
         for k, v in p.items():
             setattr(self, k, self.declare_parameter(k, v).value)
@@ -85,7 +89,23 @@ class EstimadorCubosSensor(Node):
         y = self.sensor_y + float(msg.range) + self.lado_cubo / 2.0
         if y > self.y_fin:
             return  # eco más allá de la cinta
+        if self.un_cubo and y > self.y_brazo - self.margen_brazo:
+            return  # eco del brazo (o de algo tapado por él)
         t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+
+        if self.un_cubo:
+            activa = next((p for p in self.pistas if self.valida(p)), None)
+            if activa is not None:
+                # Ya hay un cubo en la cinta: solo se refina ese, el resto se ignora.
+                # Cerca del brazo el sensor ve la pinza: desde ahí solo se propaga.
+                y_pred = activa.prediccion(t)
+                if y_pred < self.y_brazo - self.margen_brazo and abs(y_pred - y) <= self.puerta:
+                    activa.muestras.append((t, y))
+                    activa.t_ultima = t
+                    while activa.muestras and t - activa.muestras[0][0] > self.ventana:
+                        activa.muestras.popleft()
+                    self.ajustar(activa)
+                return
 
         pista = min(self.pistas, key=lambda p: abs(p.prediccion(t) - y), default=None)
         if pista is None or abs(pista.prediccion(t) - y) > self.puerta:
@@ -116,6 +136,8 @@ class EstimadorCubosSensor(Node):
         pista.ajuste = (float(y0), float(v), float(t[-1]))
         if self.valida(pista) and not valida_antes:
             self.get_logger().info(f'Cubo detectado: y={y0:.3f} m, v={v:.3f} m/s')
+            if self.un_cubo:
+                self.pistas = [pista]  # descarta los demás candidatos
 
     def valida(self, pista):
         return pista.ajuste is not None and self.v_min <= pista.ajuste[1] <= self.v_max
@@ -126,7 +148,9 @@ class EstimadorCubosSensor(Node):
         vivas = []
         for p in self.pistas:
             if self.valida(p):
-                if p.prediccion(t) > self.y_fin + self.lado_cubo:
+                y_sale = self.y_brazo + self.margen_brazo if self.un_cubo else self.y_fin + self.lado_cubo
+                if p.prediccion(t) > y_sale:
+                    self.get_logger().info('Cubo paso el brazo: se quita')
                     continue  # ya salió de la cinta
             elif t - p.t_ultima > self.t_perdida:
                 continue      # eco que nunca se movió como un cubo

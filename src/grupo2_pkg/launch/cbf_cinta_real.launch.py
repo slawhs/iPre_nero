@@ -47,8 +47,8 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 # Colina de la CBF: mismos valores que simulacion_cbf_cinta.launch.py.
-CBF_ALTURA = 0.1
-CBF_SIGMA = 0.08
+CBF_ALTURA = 0.15
+CBF_SIGMA = 0.07
 CBF_ANTICIPACION = 0.5
 # Pinch en (-0.34, 0, 0.23) con la pinza hacia abajo (Q_ARRIBA), sobre el centro de la
 # cinta y a la altura de tránsito. Calculado con la IK del modelo: a >= 0.27 rad de los
