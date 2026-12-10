@@ -59,6 +59,8 @@ def nodos(context, *args, **kwargs):
     extra = [{'modo_sensor': arg('modo_sensor')}] if arg('modo_sensor') else []
     # ajuste_t/ajuste_k/ajuste_dist:= activan ajuste_velocidad con ese valor (vacio = el del yaml)
     ajuste = {k: float(arg(k)) for k in ('ajuste_t', 'ajuste_k', 'ajuste_dist') if arg(k)}
+    # latencia_cierre/t_velocidades:= sobrescriben el yaml (vacio = el del yaml)
+    extra += [{k: float(arg(k))} for k in ('latencia_cierre', 't_velocidades') if arg(k)]
     if ajuste:
         extra.append({'ajuste_velocidad': True, **ajuste})
         acciones.append(LogInfo(msg=f'[{ROUTINE}_real] Ajuste del cierre por velocidad: {ajuste}'))
@@ -76,6 +78,10 @@ def generate_launch_description():
         DeclareLaunchArgument('modo_sensor', default_value='', choices=['', 'linea', 'lateral'],
                               description="Sensor: 'linea' (al inicio de la cinta) o 'lateral' "
                                           "(al costado, antes del agarre). Vacio = el del yaml"),
+        DeclareLaunchArgument('latencia_cierre', default_value='',
+                              description='s, orden de cierre -> dedos en el cubo (vacio = yaml)'),
+        DeclareLaunchArgument('t_velocidades', default_value='',
+                              description='s de lecturas para promediar las 3 velocidades (vacio = yaml)'),
         DeclareLaunchArgument('ajuste_t', default_value='',
                               description='s fijos sumados a la llegada (activa ajuste_velocidad; vacio = yaml)'),
         DeclareLaunchArgument('ajuste_k', default_value='',
