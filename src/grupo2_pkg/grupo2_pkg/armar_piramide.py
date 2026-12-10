@@ -12,6 +12,7 @@ import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from grupo2_interfaces.msg import IKState, Waypoint
+from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Empty, UInt16
 
@@ -35,7 +36,8 @@ ALTURA_APROX = 0.040
 
 PASO_VERTICAL = 0.020
 
-Q_ARRIBA = (0.5, 0.5, -0.5, 0.5)
+# Orientacion del pinch_site (roll, pitch, yaw en grados, ejes fijos): pinza vertical.
+RPY_ARRIBA = (90.0, 90.0, 0.0)
 
 VIA_INICIAL = []
 # Apertura total de los dedos (no apertura de cada dedo).
@@ -171,19 +173,17 @@ class ArmarPiramide(Node):
         msg.command = comando
         return msg
 
-    def mover(self, pos, ori, nombre):
+    def mover(self, pos, rpy, nombre):
         self.paso = nombre
         pos = tuple(map(float, pos))
-        ori = tuple(map(float, ori))
-        norm = math.sqrt(sum(q*q for q in ori))
-        if len(pos) != 3 or len(ori) != 4 or not all(map(math.isfinite, pos + ori)) or norm < 1e-6:
+        rpy = tuple(map(float, rpy))
+        if len(pos) != 3 or len(rpy) != 3 or not all(map(math.isfinite, pos + rpy)):
             raise ValueError(f'Pose invalida: {nombre}')
-        ori = tuple(q/norm for q in ori)
         msg = self.nuevo(Waypoint.COMMAND_MOVE)
-        msg.pose.position.x, msg.pose.position.y, msg.pose.position.z = pos
-        (msg.pose.orientation.x, msg.pose.orientation.y,
-         msg.pose.orientation.z, msg.pose.orientation.w) = ori
-        self.get_logger().info(f'id={msg.id} | {nombre} | XYZ={pos} | Q={ori}')
+        msg.position.x, msg.position.y, msg.position.z = pos
+        msg.roll, msg.pitch, msg.yaw = rpy
+        ori = tuple(Rotation.from_euler('xyz', rpy, degrees=True).as_quat())   # x, y, z, w
+        self.get_logger().info(f'id={msg.id} | {nombre} | XYZ={pos} | RPY={rpy} grados')
         t_envio = time.monotonic()
         self.pub_wp.publish(msg)
         self.orden_activa = True
@@ -243,17 +243,17 @@ class ArmarPiramide(Node):
                                  0.15, TIMEOUT_PINZA, nombre)
         self.orden_activa = False
 
-    def vertical(self, xy, z_desde, z_hasta, ori, nombre):
+    def vertical(self, xy, z_desde, z_hasta, rpy, nombre):
         n = max(1, math.ceil(abs(z_hasta - z_desde) / PASO_VERTICAL))
         for i in range(1, n+1):
             z = z_desde + (z_hasta-z_desde)*i/n
-            self.mover((*xy, z), ori, f'{nombre} {i}/{n}')
+            self.mover((*xy, z), rpy, f'{nombre} {i}/{n}')
 
-    def vias(self, puntos, ori, nombre):
+    def vias(self, puntos, rpy, nombre):
         for i, punto in enumerate(puntos, 1):
-            if len(punto) not in (3,7):
-                raise ValueError('Via debe contener XYZ o XYZ + cuaternion')
-            self.mover(punto[:3], punto[3:] if len(punto)==7 else ori, f'{nombre} {i}')
+            if len(punto) not in (3,6):
+                raise ValueError('Via debe contener XYZ o XYZ + roll, pitch, yaw (grados)')
+            self.mover(punto[:3], punto[3:] if len(punto)==6 else rpy, f'{nombre} {i}')
 
     def comprobar_agarre(self):
         if not self.solo_movimientos and (self.apertura is None or self.apertura < ANCHO_MIN
@@ -275,8 +275,8 @@ class ArmarPiramide(Node):
         a = AJUSTES[numero]
         r = a.get('recogida', RECOGIDA)
         d = a.get('destino', DESTINOS[numero-1])
-        q_r = a.get('q_recogida', Q_ARRIBA)
-        q_d = a.get('q_destino', Q_ARRIBA)
+        rpy_r = a.get('rpy_recogida', RPY_ARRIBA)
+        rpy_d = a.get('rpy_destino', RPY_ARRIBA)
         z_r = r[2] + a.get('offset_recogida_z', OFFSET_PINCH_Z)
         z_d = d[2] + a.get('offset_destino_z', OFFSET_PINCH_Z)
         z_t = a.get('z_transito', Z_TRANSITO)
@@ -285,27 +285,27 @@ class ArmarPiramide(Node):
             raise ValueError('Altura de transito insuficiente para la piramide')
         self.get_logger().info(f'===== CUBO {numero}/6: {r} -> {d} =====')
         self.pinza(ABIERTO, 'abrir antes de recoger')
-        self.vias(a.get('vias_recogida', []), q_r, 'via hacia recogida')
-        self.mover((r[0],r[1],z_t), q_r, 'sobre recogida')
-        self.mover((r[0],r[1],z_r+h), q_r, 'aproximacion recogida')
-        self.vertical(r[:2], z_r+h, z_r, q_r, 'bajada recogida')
+        self.vias(a.get('vias_recogida', []), rpy_r, 'via hacia recogida')
+        self.mover((r[0],r[1],z_t), rpy_r, 'sobre recogida')
+        self.mover((r[0],r[1],z_r+h), rpy_r, 'aproximacion recogida')
+        self.vertical(r[:2], z_r+h, z_r, rpy_r, 'bajada recogida')
         self.pinza(CERRADO, 'cerrar sobre cubo', agarre=True)
         self.cargando = not self.solo_movimientos
-        self.vertical(r[:2], z_r, z_r+h, q_r, 'levantar cubo')
+        self.vertical(r[:2], z_r, z_r+h, rpy_r, 'levantar cubo')
         self.comprobar_agarre()
-        self.mover((r[0],r[1],z_t), q_r, 'subir a transito')
+        self.mover((r[0],r[1],z_t), rpy_r, 'subir a transito')
         self.comprobar_agarre()
-        self.vias(a.get('vias_cargado', []), q_r, 'via con cubo')
-        self.mover((d[0],d[1],z_t), q_d, 'sobre destino')
+        self.vias(a.get('vias_cargado', []), rpy_r, 'via con cubo')
+        self.mover((d[0],d[1],z_t), rpy_d, 'sobre destino')
         self.comprobar_agarre()
-        self.mover((d[0],d[1],z_d+h), q_d, 'aproximacion destino')
-        self.vertical(d[:2], z_d+h, z_d, q_d, 'bajada colocacion')
+        self.mover((d[0],d[1],z_d+h), rpy_d, 'aproximacion destino')
+        self.vertical(d[:2], z_d+h, z_d, rpy_d, 'bajada colocacion')
         self.comprobar_agarre()
         self.cargando = False
         self.pinza(ABIERTO, 'soltar cubo')
-        self.vertical(d[:2], z_d, z_d+h, q_d, 'retirada vertical')
-        self.mover((d[0],d[1],z_t), q_d, 'retirada a transito')
-        self.vias(a.get('vias_retorno', []), q_d, 'via de retorno')
+        self.vertical(d[:2], z_d, z_d+h, rpy_d, 'retirada vertical')
+        self.mover((d[0],d[1],z_t), rpy_d, 'retirada a transito')
+        self.vias(a.get('vias_retorno', []), rpy_d, 'via de retorno')
         self.get_logger().info(f'CUBO {numero} terminado')
 
     def run(self):
@@ -315,7 +315,7 @@ class ArmarPiramide(Node):
                      and self.pub_stop.get_subscription_count() >= 2,
                      30.0, 'arranque', vigilar=False)
         self.confirmacion('Inicio: verifica mesa libre, poses y coloca el primer cubo')
-        self.vias(VIA_INICIAL, Q_ARRIBA, 'via inicial')
+        self.vias(VIA_INICIAL, RPY_ARRIBA, 'via inicial')
         for n in range(self.primero, self.ultimo+1):
             if n != self.primero and self.pausa:
                 self.confirmacion(f'Coloca el cubo {n} en RECOGIDA y despeja la zona')

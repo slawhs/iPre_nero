@@ -14,9 +14,10 @@
                                                              #    las puntas de los dedos bajan 38 mm bajo el pinch y a 0.10 chocaban con la cinta (banda a 0.07)).
                                                              #    Dedos perpendiculares a la cinta (a lo largo de x) solo alcanzan con |y| >= ~0.2:
                                                              #    en y = 0 joint6 llega al limite.
-    orientacion_pinch: [0.707107, 0.0, -0.707107, 0.0]      # x, y, z, w: pinza vertical girada 180 en z, dedos a lo largo de x.
-                                                             #    En +y solo alcanza esta (margen 0.28 rad); sin girar (Q_CINTA) joint6 llega al limite.
-    orientacion_aproximacion: [0.0, 0.0, 0.0, 0.0]          # paso intermedio al ir al sobrevuelo (ceros = sin paso intermedio)
+    rpy_pinch: [180.0, 90.0, 0.0]                           # grados (roll, pitch, yaw): pinza vertical girada 180 en z, dedos a lo largo de x.
+                                                             #    En +y solo alcanza esta (margen 0.28 rad); sin girar (RPY_CINTA) joint6 llega al limite.
+    usar_aproximacion: false                                 # true: paso intermedio con rpy_aproximacion al ir al sobrevuelo
+    rpy_aproximacion: [0.0, 0.0, 0.0]                       # grados (roll, pitch, yaw); solo si usar_aproximacion
     altura_sobrevuelo: 0.08     # m sobre objetivo_pinch antes de bajar
     altura_levantar: 0.10       # m que sube con el cubo
     y_encuentro: 0.275          # m, y del centro de la pinza (= objetivo_pinch y): donde se agarra el cubo

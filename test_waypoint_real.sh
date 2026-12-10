@@ -8,7 +8,7 @@
 # Uso:  bash ./test_waypoint_real.sh [paso_m]      (paso por defecto 0.03 m)
 #
 # Pinza (pinch_site) en la pose inicial [0, -0.40, 0, 2.0, 0, 0, 0] (FK del modelo):
-#   (-0.2841, 0.0, 0.4117), q = (0.010325, 0.707031, -0.707031, 0.010325).
+#   (-0.2841, 0.0, 0.4117), rpy = (-90.0, 1.673, -180.0) grados.
 # Secuencia, misma orientacion, todo con x < 0 e y < 0:
 #   A = inicial + paso hacia -y      (-0.2841, -0.03, 0.4117)
 #   B = A + paso hacia -x            (-0.3141, -0.03, 0.4117)
@@ -18,7 +18,7 @@
 set -u
 PASO="${1:-0.03}"
 X0=-0.2841; Y0=0.0; Z0=0.4117
-Q='orientation: {x: 0.010325, y: 0.707031, z: -0.707031, w: 0.010325}'
+RPY='roll: -90.0, pitch: 1.673, yaw: -180.0'   # grados
 
 read -r AX AY BX BY < <(python3 -c "p=$PASO; print(round($X0,4), round($Y0-p,4), round($X0-p,4), round($Y0-p,4))")
 
@@ -61,7 +61,7 @@ enviar() {   # enviar <id> <x> <y> <descripcion>
     fi
     N=$(ros2 topic info /commands/waypoints | awk '/Subscription count/ {print $3}')
     ros2 topic pub --once -w "$N" /commands/waypoints grupo2_interfaces/msg/Waypoint \
-        "{id: $1, command: move, pose: {position: {x: $2, y: $3, z: $Z0}, $Q}}" >/dev/null
+        "{id: $1, command: move, position: {x: $2, y: $3, z: $Z0}, $RPY}" >/dev/null
     echo "Enviado id=$1. Mira el log de la base: 'Completado id=$1'."
     sleep 10
 }

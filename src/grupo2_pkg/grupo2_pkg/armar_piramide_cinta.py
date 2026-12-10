@@ -38,7 +38,7 @@ MARGEN = 0.30
 
 Y_MAX_MEDIDA = Y_ENCUENTRO - 0.04
 
-Q_CINTA = (0.0, math.sqrt(0.5), 0.0, math.sqrt(0.5))
+RPY_CINTA = (0.0, 90.0, 0.0)   # grados (roll, pitch, yaw)
 VENTANA = 1.0
 MIN_MUESTRAS = 4
 V_MIN = 0.01
@@ -46,11 +46,11 @@ V_MAX = 0.25
 ATIPICO = 0.03
 MAX_EDAD = 0.65
 TIMEOUT_CUBO = 45.0
-# Mantener Q_ARRIBA tanto en cinta como durante el apilamiento.
+# Mantener RPY_ARRIBA tanto en cinta como durante el apilamiento.
 VIAS_CINTA = []
 
 VIAS_A_PIRAMIDE = [
-    (-0.35, -0.16, 0.23, *pir.Q_ARRIBA),
+    (-0.35, -0.16, 0.23, *pir.RPY_ARRIBA),
 ]
 
 
@@ -156,7 +156,7 @@ class ArmarPiramideCinta(pir.ArmarPiramide):
             self.midiendo = False
 
     def desde_cinta(self, numero):
-        q = Q_CINTA
+        rpy = RPY_CINTA
         centro = (self.cinta_x, self.y_encuentro, self.cinta_z + pir.LADO_CUBO / 2.0)
         p = (centro[0] + OFFSET_CINTA_XY[0],
              centro[1] + OFFSET_CINTA_XY[1],
@@ -167,14 +167,14 @@ class ArmarPiramideCinta(pir.ArmarPiramide):
             raise ValueError('Revisar Z_TRANSITO_CINTA: falta holgura en cinta o piramide')
         self.cambiar_velocidad_sim(VELOCIDAD_RAPIDA)
         self.pinza(pir.ABIERTO, 'abrir para cinta')
-        self.vias(VIAS_CINTA, q, 'via hacia cinta')
-        self.mover((*p[:2], z), q, 'transito sobre cinta')
-        self.mover((*p[:2], hover), q, 'sobrevuelo cinta')
+        self.vias(VIAS_CINTA, rpy, 'via hacia cinta')
+        self.mover((*p[:2], z), rpy, 'transito sobre cinta')
+        self.mover((*p[:2], hover), rpy, 'sobrevuelo cinta')
         if not self.solo_movimientos:
             llegada, v = self.esperar_cubo(numero)
         t0 = time.monotonic()
         # UNA orden de bajada, como P3. No subdividir: cambiaria el tiempo.
-        self.mover(p, q, 'bajada sincronizada cinta')
+        self.mover(p, rpy, 'bajada sincronizada cinta')
         duracion = time.monotonic() - t0
         self.get_logger().info(f'Bajada real: {duracion:.2f} s (t_bajada={self.t_bajada:.2f})')
         if not self.solo_movimientos:
@@ -187,33 +187,33 @@ class ArmarPiramideCinta(pir.ArmarPiramide):
                              max(1.0, restante + 0.5), 'llegada al centro')
         self.pinza(pir.CERRADO, 'cerrar en cinta', agarre=True)
         self.cargando = not self.solo_movimientos
-        self.mover((*p[:2], z), q, 'levantar de cinta')
+        self.mover((*p[:2], z), rpy, 'levantar de cinta')
         self.comprobar_agarre()
 
         # Colocar directamente, conservando la orientacion vertical y los
         # ajustes por cubo de la rutina ya probada.
         a = pir.AJUSTES[numero]
         d = a.get('destino', pir.DESTINOS[numero-1])
-        q_d = a.get('q_destino', pir.Q_ARRIBA)
+        rpy_d = a.get('rpy_destino', pir.RPY_ARRIBA)
         z_d = d[2] + a.get('offset_destino_z', pir.OFFSET_PINCH_Z)
         z_t = a.get('z_transito', pir.Z_TRANSITO)
         h = a.get('altura_aprox', pir.ALTURA_APROX)
         if h <= 0 or z_t < max(z_d+h, max(v[2] for v in pir.DESTINOS)+pir.OFFSET_PINCH_Z+h):
             raise ValueError('Altura de transito insuficiente para apilar')
-        self.vias(VIAS_A_PIRAMIDE, q, 'via desde cinta')
-        self.vias(a.get('vias_cargado', []), q, 'via con cubo')
-        self.mover((*d[:2], z_t), q_d, 'sobre destino')
+        self.vias(VIAS_A_PIRAMIDE, rpy, 'via desde cinta')
+        self.vias(a.get('vias_cargado', []), rpy, 'via con cubo')
+        self.mover((*d[:2], z_t), rpy_d, 'sobre destino')
         self.comprobar_agarre()
         self.cambiar_velocidad_sim(VELOCIDAD_PRECISION)
-        self.mover((*d[:2], z_d+h), q_d, 'aproximacion destino')
-        self.vertical(d[:2], z_d+h, z_d, q_d, 'bajada colocacion')
+        self.mover((*d[:2], z_d+h), rpy_d, 'aproximacion destino')
+        self.vertical(d[:2], z_d+h, z_d, rpy_d, 'bajada colocacion')
         self.comprobar_agarre()
         self.cargando = False
         self.pinza(pir.ABIERTO, 'soltar cubo')
-        self.mover((*d[:2], z_d+h), q_d, 'retirada vertical')
+        self.mover((*d[:2], z_d+h), rpy_d, 'retirada vertical')
         self.cambiar_velocidad_sim(VELOCIDAD_RAPIDA)
-        self.mover((*d[:2], z_t), q_d, 'retirada a transito')
-        self.vias(a.get('vias_retorno', []), q_d, 'via de retorno')
+        self.mover((*d[:2], z_t), rpy_d, 'retirada a transito')
+        self.vias(a.get('vias_retorno', []), rpy_d, 'via de retorno')
         self.get_logger().info(f'CUBO {numero} terminado')
 
     def run(self):
