@@ -45,6 +45,7 @@ class ArmarPiramideSensor(RecogerCubo):
         p = {
             'base_piramide': [-0.18, 0.30],   # m, (x, y) del cubo central de la capa 1
             'lado_cubo': 0.05,                # m
+            'separacion': 0.01,               # m de hueco entre cubos vecinos de una capa
             'altura_cinta': 0.07,             # m, superficie de la cinta sobre el suelo
             'suelo_z': 0.0,                   # m, z del suelo (donde se apoya la piramide)
             'z_transito': 0.25,               # m, altura de pinza para ir y volver
@@ -80,22 +81,26 @@ class ArmarPiramideSensor(RecogerCubo):
             f'Piramide: cubos {self.primer_cubo}..{self.ultimo_cubo}, lado {100 * self.lado_cubo:.1f} cm, '
             f'base en {self.base_piramide}. Lugares (centro): '
             + ', '.join(f'{n}:{np.round(c, 3).tolist()}' for n, c in self.lugares.items()))
-        ymin = min(c[1] for c in self.lugares.values()) - self.lado_cubo / 2
-        if ymin <= self.y_max_medida:
+        # Un eco en la cara mas cercana de la piramide se leeria como un cubo con centro en
+        # cara + medio_cubo; por encima de y_max_medida la rutina lo ignora.
+        cara = min(c[1] for c in self.lugares.values()) - self.lado_cubo / 2
+        if cara + self.medio_cubo <= self.y_max_medida:
             self.get_logger().warn(
-                f'La piramide llega a y = {ymin:.3f} <= y_max_medida {self.y_max_medida:.3f}: el sensor '
-                f'podria tomarla por un cubo. Mueve base_piramide hacia +y.')
+                f'La piramide llega a y = {cara:.3f}: un eco suyo se leeria en y = '
+                f'{cara + self.medio_cubo:.3f} <= y_max_medida {self.y_max_medida:.3f} y podria tomarse '
+                f'por un cubo. Mueve base_piramide hacia +y.')
 
     def calcular_lugares(self):
         x0, y0 = self.base_piramide
         L = self.lado_cubo
+        d = L + self.separacion            # paso entre centros de una capa
         z1 = self.suelo_z + L / 2
         return {
-            1: np.array([x0, y0 - L, z1]),
+            1: np.array([x0, y0 - d, z1]),
             2: np.array([x0, y0, z1]),
-            3: np.array([x0, y0 + L, z1]),
-            4: np.array([x0, y0 - L / 2, z1 + L]),
-            5: np.array([x0, y0 + L / 2, z1 + L]),
+            3: np.array([x0, y0 + d, z1]),
+            4: np.array([x0, y0 - d / 2, z1 + L]),
+            5: np.array([x0, y0 + d / 2, z1 + L]),
             6: np.array([x0, y0, z1 + 2 * L]),
         }
 

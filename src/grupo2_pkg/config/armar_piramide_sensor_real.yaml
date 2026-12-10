@@ -7,6 +7,7 @@
                                    #    los 6 cubos con ida y vuelta al agarre: margen articular minimo 0.12 rad.
                                    #    Toda la piramide en y >= 0.25 > y_max_medida: el sensor la ignora.
     lado_cubo: 0.05                # m, PENDIENTE: medir el cubo real
+    separacion: 0.01               # m de hueco entre cubos vecinos (IK con 1 cm: margen articular minimo 0.09 rad)
     ancho_max: 0.065               # m, apertura maxima con el cubo agarrado (lado_cubo + 1.5 cm; el defecto 0.05 no sirve para cubos de 5 cm)
     t_estable: 0.3                 # s, apertura quieta para dar el agarre por hecho
     altura_cinta: 0.07             # m, superficie de la cinta sobre el suelo
