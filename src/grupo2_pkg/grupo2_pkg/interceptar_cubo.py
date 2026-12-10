@@ -117,13 +117,14 @@ class InterceptarCubo(Node):
             'n_velocidades': 0,
             't_velocidades': 2.0,                     # s
             'min_muestras': 4,
-            # Modo linea: el cubo cuenta como "en marcha" solo cuando las ultimas
-            # lecturas_movimiento lecturas avanzan siempre (ningun paso retrocede mas de
-            # retroceso_movimiento) y en total avanzan al menos avance_movimiento. Antes de eso
-            # no se mide la velocidad ni se cierra; las lecturas del cubo quieto se descartan.
-            'lecturas_movimiento': 6,
+            # Modo linea: el cubo cuenta como "en marcha" solo cuando, en las ultimas
+            # lecturas_movimiento lecturas, la mediana de las ultimas 5 supera a la de las primeras
+            # 5 en avance_movimiento y al menos orden_movimiento de los pares de lecturas estan en
+            # orden (la posterior mas lejos). Las medianas ignoran picos sueltos. Antes de eso no
+            # se mide la velocidad ni se cierra; las lecturas del cubo quieto se descartan.
+            'lecturas_movimiento': 16,                # 0.4 s a 40 Hz
             'avance_movimiento': 0.008,               # m
-            'retroceso_movimiento': 0.002,            # m, ruido tolerado por paso
+            'orden_movimiento': 0.75,                 # fraccion de pares en orden (0.5 = ruido)
             'v_min': 0.01,                            # m/s, por debajo el cubo esta quieto
             'atipico': 0.03,                          # m, residuo para descartar lectura
             'apertura_abierta': 0.10,                 # m
@@ -350,13 +351,19 @@ class InterceptarCubo(Node):
             while self.muestras[0][0] < self.t_arranque:
                 self.muestras.popleft()
             self.muestras_cubo = list(self.muestras)
-            ys = [m[1] for m in self.muestras]
             self.get_logger().info(
-                f'Cubo en marcha: avanzo {1000 * (ys[-1] - ys[0]):.0f} mm en {n} lecturas '
-                f'({t - self.t_arranque:.2f} s). Midiendo velocidad.')
+                f'Cubo en marcha ({n} lecturas en {t - self.t_arranque:.2f} s). Midiendo velocidad.')
             self.estimacion = self.ajustar()
             return
         self.estimacion = self.ajustar()
+        if (self.fase == MEDIR and self.v_promedio is None and self.estimacion is not None
+                and self.estimacion[1] < self.v_min and t - self.t_arranque > 0.3):
+            # Falso arranque (ruido): el ajuste dice que esta quieto. Se vuelve a esperar.
+            self.get_logger().warn('Falso arranque: el cubo sigue quieto. Esperando que se mueva.')
+            self.t_arranque = None
+            self.muestras_cubo = []
+            self.estimacion = None
+            return
         if self.n_velocidades > 1 and self.fase == MEDIR and self.v_promedio is None and self.t_arranque is not None:
             self.muestras_cubo.append((t, y))
             if t - self.t_arranque >= self.t_velocidades:
@@ -367,10 +374,12 @@ class InterceptarCubo(Node):
         n = self.lecturas_movimiento
         if len(self.muestras) < n:
             return False
-        ys = [m[1] for m in list(self.muestras)[-n:]]
-        pasos = np.diff(ys)
-        return bool(np.all(pasos >= -self.retroceso_movimiento)
-                    and ys[-1] - ys[0] >= self.avance_movimiento)
+        ys = np.array([m[1] for m in list(self.muestras)[-n:]])
+        k = min(5, n // 3)
+        avance = np.median(ys[-k:]) - np.median(ys[:k])
+        i, j = np.triu_indices(n, 1)
+        return bool(avance >= self.avance_movimiento
+                    and np.mean(ys[j] > ys[i]) >= self.orden_movimiento)
 
     def promediar_velocidades(self):
         """Velocidad = promedio de n_velocidades tramos de las lecturas desde el arranque."""
@@ -382,8 +391,15 @@ class InterceptarCubo(Node):
         vs = []
         for a, b in zip(bordes[:-1], bordes[1:]):
             m = (t >= a) & (t <= b)
-            if m.sum() >= self.min_muestras:
-                vs.append(float(np.polyfit(t[m] - t[m][-1], y[m], 1)[0]))
+            if m.sum() < self.min_muestras:
+                continue
+            tt, yy = t[m] - t[m][-1], y[m]
+            p = np.polyfit(tt, yy, 1)
+            # Sin picos: se descartan las lecturas a mas de 'atipico' de la recta y se reajusta.
+            bien = np.abs(yy - np.polyval(p, tt)) < self.atipico
+            if bien.sum() >= self.min_muestras and not bien.all():
+                p = np.polyfit(tt[bien], yy[bien], 1)
+            vs.append(float(p[0]))
         if not vs:
             return
         self.v_promedio = float(np.mean(vs))

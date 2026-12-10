@@ -57,6 +57,10 @@ class CintaPiramideBridge(MujocoBridge):
         self.pub_carga = self.create_publisher(UInt8, '/piramide/cubo_en_cinta', 10)
         self.create_subscription(UInt8, '/piramide/cargar_cinta', self.cargar, 10)
         self.get_logger().info(f'Cinta activa a {self.velocidad:.3f} m/s; espera carga 1..6.')
+        # Verdad del sim: y del cubo cuando los dedos llegan al ancho del cubo.
+        self.g_adr = int(self.model.jnt_qposadr[mujoco.mj_name2id(
+            self.model, mujoco.mjtObj.mjOBJ_JOINT, 'gripper_joint1')])
+        self.pinza_abierta = False
 
     def velocidad_cb(self, parametros):
         for p in parametros:
@@ -120,6 +124,17 @@ class CintaPiramideBridge(MujocoBridge):
                     vel = self.data.qvel[v:v+3]
                     f[0] = np.clip(-2.0*vel[0], -0.035, 0.035)
                     f[1] = np.clip(2.0*(self.velocidad-vel[1]), -0.035, 0.035)
+            ancho = 2.0 * float(self.data.qpos[self.g_adr])
+            if ancho > 0.09:
+                self.pinza_abierta = True
+            elif self.pinza_abierta and ancho < CUBO + 0.004 and self.activo is not None:
+                self.pinza_abierta = False
+                p = self.data.xpos[self.cubos[self.activo][0]]
+                pinch = self.data.site_xpos[self.pinch]
+                self.get_logger().info(
+                    f'VERDAD cubo {self.activo + 1}: dedos al ancho del cubo con el cubo en y = {p[1]:.4f}, '
+                    f'pinza en y = {pinch[1]:.4f}: error {1000 * (p[1] - pinch[1]):+.1f} mm '
+                    f'({"tarde" if p[1] > pinch[1] else "temprano"}).')
             mujoco.mj_step(self.model, self.data)
 
 
@@ -132,14 +147,25 @@ def main():
     parser.add_argument('--cinta-z', type=float, default=CINTA_Z)
     parser.add_argument('--y-entrada', type=float, default=Y_ENTRADA)
     parser.add_argument('--y-fin', type=float, default=Y_FIN)
+    parser.add_argument('--ruido', default='', choices=['', 'real', 'alto'],
+                        help='ruido del sensor: real (URM37 medido) o alto (peor que el real)')
     parser.add_argument('--proximity-site', default='proximity_site',
                         help='site del sensor simulado (p. ej. proximity_lateral_site)')
     args = parser.parse_args()
     if not 0.015 <= args.cube_speed <= 0.6:
         parser.error('cube-speed debe estar entre 0.015 y 0.6 m/s')
     # Sensor a 40 Hz, como el Arduino (por defecto el simulado va a 5 Hz).
+    ruido = {
+        # Medido en /proximity del URM37 real (bags del 10-12): ~1 mm, resolucion 1 mm,
+        # picos de hasta 3 cm en ~0.4 % de las lecturas.
+        'real': dict(noise_std=0.001, quant=0.001, spike_prob=0.005, spike_max=0.03,
+                     dropout_prob=0.005, stamp_jitter=0.002),
+        'alto': dict(noise_std=0.003, quant=0.001, spike_prob=0.03, spike_max=0.10,
+                     dropout_prob=0.03, stamp_jitter=0.005),
+    }.get(args.ruido, {})
+    extra = [a for k, v in ruido.items() for a in ('-p', f'proximity.{k}:={v}')]
     rclpy.init(args=['--ros-args', '-p', f'proximity.site:={args.proximity_site}',
-                     '-p', 'proximity.rate:=40.0'])
+                     '-p', 'proximity.rate:=40.0', *extra])
     bridge = CintaPiramideBridge(args.scene, args.cube_speed, args.cinta_x, args.cinta_z,
                                  args.y_entrada, args.y_fin)
     spin = threading.Thread(target=rclpy.spin, args=(bridge,), daemon=True)

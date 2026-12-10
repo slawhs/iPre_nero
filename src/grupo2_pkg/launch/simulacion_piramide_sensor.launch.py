@@ -7,7 +7,7 @@ el brazo real (recoger_cubo_real.yaml + armar_piramide_sensor_real.yaml) y pide 
 cubo a la cinta simulada (simular_cinta:=true). Cambios solo de simulacion:
   - sin archivo de calibracion: sensor_y = -0.339 es exacto en la escena
   - medio_cubo 0.025 (cubos de 5 cm)
-  - latencia_cierre 0.05 s (la pinza simulada llega al cubo en ~50 ms; la real ~120 ms)
+  - latencia_cierre 0.12 s (orden por la cola de waypoint_manager -> dedos en el cubo: ~118 ms medido)
 
 Ejemplos:
   ros2 launch grupo2_pkg simulacion_piramide_sensor.launch.py
@@ -49,7 +49,8 @@ def nodos(context, *args, **kwargs):
     sitio = ['--proximity-site', 'proximity_lateral_site'] if lateral else []
     viewer = ExecuteProcess(cmd=['python3', str(script), str(scene), '--cube-speed',
                                  LaunchConfiguration('cube_speed').perform(context), *CINTA,
-                                 '--y-entrada', LaunchConfiguration('y_entrada').perform(context), *sitio],
+                                 '--y-entrada', LaunchConfiguration('y_entrada').perform(context), *sitio,
+                                 *(['--ruido', r] if (r := LaunchConfiguration('ruido').perform(context)) else [])],
                             output='screen')
     extra = {}
     if lateral:
@@ -71,7 +72,7 @@ def nodos(context, *args, **kwargs):
                   parameters=[os.path.join(config, 'recoger_cubo_real.yaml'),
                               os.path.join(config, 'armar_piramide_sensor_real.yaml'),
                               {'simular_cinta': True, 'usar_calibracion': False,
-                               'sensor_y': -0.339, 'medio_cubo': 0.025, 'latencia_cierre': 0.05,
+                               'sensor_y': -0.339, 'medio_cubo': 0.025, 'latencia_cierre': 0.12,
                                **extra}])
     start = ExecuteProcess(cmd=['ros2', 'topic', 'pub', '--once', '-w', '1',
                                 '/start_running_nodes', 'std_msgs/msg/Bool', '{data: true}'],
@@ -96,6 +97,8 @@ def nodos(context, *args, **kwargs):
 
 def generate_launch_description():
     return LaunchDescription([
+        DeclareLaunchArgument('ruido', default_value='',
+                              description="ruido del sensor simulado: '' (ninguno), real (URM37 medido) o alto"),
         DeclareLaunchArgument('y_entrada', default_value='-0.26',
                               description='y donde aparece el cubo en la cinta (m)'),
         DeclareLaunchArgument('cube_speed', default_value='0.08',

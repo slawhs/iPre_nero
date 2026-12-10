@@ -23,6 +23,7 @@ Parametros ROS (nodo mujoco_bridge, prefijo "proximity."):
 """
 
 import math
+from rclpy.duration import Duration
 
 import numpy as np
 
@@ -48,6 +49,13 @@ class SimProximitySensor:
             'rings': 2,
             'rays_per_ring': 8,
             'noise_std': 0.0,
+            # Ruido tipo URM37 real (0 = sin): resolucion, picos sueltos, lecturas sin eco
+            # y jitter del timestamp (llegada por serie).
+            'quant': 0.0,          # m
+            'spike_prob': 0.0,     # fraccion de lecturas con un pico
+            'spike_max': 0.0,      # m, amplitud maxima del pico (+/-)
+            'dropout_prob': 0.0,   # fraccion de lecturas sin eco (max_range)
+            'stamp_jitter': 0.0,   # s, desviacion del timestamp
             'plane_echo_angle': 0.52,
         }
         for k, v in p.items():
@@ -118,10 +126,19 @@ class SimProximitySensor:
         else:
             if p['noise_std'] > 0.0:
                 dist += float(self._rng.normal(0.0, p['noise_std']))
+            if p['spike_prob'] > 0.0 and self._rng.random() < p['spike_prob']:
+                dist += float(self._rng.uniform(-p['spike_max'], p['spike_max']))
+            if p['quant'] > 0.0:
+                dist = round(dist / p['quant']) * p['quant']
             dist = min(max(dist, p['min_range']), p['max_range'])
+            if p['dropout_prob'] > 0.0 and self._rng.random() < p['dropout_prob']:
+                dist = p['max_range']
 
         msg = Range()
-        msg.header.stamp = self.node.get_clock().now().to_msg()
+        stamp = self.node.get_clock().now()
+        if p['stamp_jitter'] > 0.0:
+            stamp = stamp + Duration(nanoseconds=int(abs(self._rng.normal(0.0, p['stamp_jitter'])) * 1e9))
+        msg.header.stamp = stamp.to_msg()
         msg.header.frame_id = p['frame_id']
         msg.radiation_type = Range.ULTRASOUND
         msg.field_of_view = float(p['fov'])
