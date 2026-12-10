@@ -61,7 +61,10 @@ def nodos(context, *args, **kwargs):
     # ajuste_t/ajuste_k/ajuste_dist:= activan ajuste_velocidad con ese valor (vacio = el del yaml)
     ajuste = {k: float(arg(k)) for k in ('ajuste_t', 'ajuste_k', 'ajuste_dist') if arg(k)}
     # latencia_cierre/t_velocidades:= sobrescriben el yaml (vacio = el del yaml)
-    extra += [{k: float(arg(k))} for k in ('latencia_cierre', 't_velocidades') if arg(k)]
+    extra += [{k: float(arg(k))} for k in ('latencia_cierre', 't_velocidades', 'altura_soltado') if arg(k)]
+    if arg('altura_soltado'):
+        acciones.append(LogInfo(msg=f"[{ROUTINE}_real] Soltado {1000 * float(arg('altura_soltado')):+.0f} mm "
+                                    f"sobre la altura calculada."))
     if ajuste:
         extra.append({'ajuste_velocidad': True, **ajuste})
         acciones.append(LogInfo(msg=f'[{ROUTINE}_real] Ajuste del cierre por velocidad: {ajuste}'))
@@ -83,6 +86,9 @@ def generate_launch_description():
                               description='s, orden de cierre -> dedos en el cubo (vacio = yaml)'),
         DeclareLaunchArgument('t_velocidades', default_value='',
                               description='s de lecturas para promediar las 3 velocidades (vacio = yaml)'),
+        DeclareLaunchArgument('altura_soltado', default_value='',
+                              description='m sumados a la z de soltado de todos los cubos '
+                                          '(positivo = suelta mas arriba; vacio = yaml)'),
         DeclareLaunchArgument('ajuste_t', default_value='',
                               description='s fijos sumados a la llegada (activa ajuste_velocidad; vacio = yaml)'),
         DeclareLaunchArgument('ajuste_k', default_value='',

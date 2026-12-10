@@ -55,6 +55,11 @@ class ArmarPiramideSensor(RecogerCubo):
             'dedos_bajo_pinch': 0.038,        # m
             'holgura_dedos': 0.005,           # m
             'tol_colocar': 0.005,             # m, error de pinza para soltar
+            # Se suma a la z de soltado de TODOS los cubos (todas las capas). Para corregir
+            # un empuje contra el apoyo sin tocar la geometria declarada: si hace falta un
+            # valor estable, el numero que de verdad esta mal es suelo_z, altura_cinta o el
+            # punto de agarre (objetivo_pinch).
+            'altura_soltado': 0.0,            # m
             'primer_cubo': 1,
             'ultimo_cubo': 6,
             'max_reintentos': 5,              # seguidos sobre el mismo cubo antes de detenerse
@@ -149,6 +154,7 @@ class ArmarPiramideSensor(RecogerCubo):
         c = self.lugares[n]
         apoyo = c[2] - self.lado_cubo / 2                    # suelo o techo de la capa de abajo
         z = max(c[2] + self.pinza_sobre_centro, apoyo + self.dedos_bajo_pinch + self.holgura_dedos)
+        z = z + self.altura_soltado
         caida = z - (c[2] + self.pinza_sobre_centro)
         return z, caida
 

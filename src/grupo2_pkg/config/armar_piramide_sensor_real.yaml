@@ -17,6 +17,9 @@
     dedos_bajo_pinch: 0.038        # m, puntas de los dedos bajo el pinch_site (modelo)
     holgura_dedos: 0.005           # m, puntas sobre el apoyo al soltar (el cubo cae ~1.3 cm con el agarre a z 0.10)
     tol_colocar: 0.005             # m
+    altura_soltado: 0.0            # m sumados a la z de soltado de TODAS las capas (launch: altura_soltado:=0.008).
+                                   #    Positivo = suelta mas arriba. Para corregir el empuje contra la mesa sin
+                                   #    tocar suelo_z / altura_cinta / objetivo_pinch, que son la geometria real.
     primer_cubo: 1
     ultimo_cubo: 6
     max_reintentos: 5
