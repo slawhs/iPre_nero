@@ -28,11 +28,15 @@ TAU_REAL = 0.0
 
 
 class CintaPiramideBridge(MujocoBridge):
-    def __init__(self, scene, velocidad):
+    def __init__(self, scene, velocidad, cinta_x=CINTA_X, cinta_z=CINTA_Z,
+                 y_entrada=Y_ENTRADA, y_fin=Y_FIN):
         super().__init__(scene, 'control/joint_states', 'feedback/joint_states',
                          200.0, gravcomp=False,
                          servo_scale=SERVO_REAL, move_j_tau=TAU_REAL)
         self.velocidad = velocidad
+        # Geometria de la cinta (por defecto la de scene_nero_piramide_cinta.xml).
+        self.cinta_x, self.cinta_z = cinta_x, cinta_z
+        self.y_entrada, self.y_fin = y_entrada, y_fin
         self.declare_parameter('velocidad_brazo', float(self.joint_speed))
         self.add_on_set_parameters_callback(self.velocidad_cb)
         self.siguiente = 1
@@ -68,6 +72,10 @@ class CintaPiramideBridge(MujocoBridge):
 
     def cargar(self, msg):
         n = int(msg.data)
+        if 1 <= n <= 6 and n == self.siguiente - 1:
+            # Reintento del mismo cubo (no se agarro): vuelve a la entrada.
+            self.siguiente -= 1
+            self.activo = None
         if not 1 <= n <= 6 or n != self.siguiente:
             self.get_logger().warn(f'Carga rechazada: se esperaba cubo {self.siguiente}')
             return
@@ -75,11 +83,11 @@ class CintaPiramideBridge(MujocoBridge):
             if self.activo is not None:
                 b, _, _ = self.cubos[self.activo]
                 p = self.data.xpos[b]
-                if abs(p[0]-CINTA_X) < 0.08 and -0.872 < p[1] < Y_FIN+0.04:
+                if abs(p[0]-self.cinta_x) < 0.08 and self.y_entrada-0.072 < p[1] < self.y_fin+0.04:
                     self.get_logger().warn('Cinta ocupada; no se carga otro cubo.')
                     return
             b, a, v = self.cubos[n-1]
-            entrada = np.array([CINTA_X, Y_ENTRADA, CINTA_Z+CUBO/2+0.0005])
+            entrada = np.array([self.cinta_x, self.y_entrada, self.cinta_z+CUBO/2+0.0005])
             if np.linalg.norm(self.data.site_xpos[self.pinch]-entrada) < 0.13:
                 self.get_logger().warn('Pinza cerca de la entrada; carga rechazada.')
                 return
@@ -107,8 +115,8 @@ class CintaPiramideBridge(MujocoBridge):
                 f = self.data.xfrc_applied[b]
                 f[:] = 0
                 p = self.data.xpos[b]
-                if (abs(p[0]-CINTA_X) < 0.05 and -0.872 < p[1] < Y_FIN
-                        and abs(p[2]-(CINTA_Z+CUBO/2)) < 0.009):
+                if (abs(p[0]-self.cinta_x) < 0.05 and self.y_entrada-0.072 < p[1] < self.y_fin
+                        and abs(p[2]-(self.cinta_z+CUBO/2)) < 0.009):
                     vel = self.data.qvel[v:v+3]
                     f[0] = np.clip(-2.0*vel[0], -0.035, 0.035)
                     f[1] = np.clip(2.0*(self.velocidad-vel[1]), -0.035, 0.035)
@@ -119,11 +127,17 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('scene')
     parser.add_argument('--cube-speed', type=float, default=VELOCIDAD)
+    # Geometria de la cinta; por defecto la de scene_nero_piramide_cinta.xml.
+    parser.add_argument('--cinta-x', type=float, default=CINTA_X)
+    parser.add_argument('--cinta-z', type=float, default=CINTA_Z)
+    parser.add_argument('--y-entrada', type=float, default=Y_ENTRADA)
+    parser.add_argument('--y-fin', type=float, default=Y_FIN)
     args = parser.parse_args()
-    if not 0.015 <= args.cube_speed <= 0.15:
-        parser.error('cube-speed debe estar entre 0.015 y 0.15 m/s')
+    if not 0.015 <= args.cube_speed <= 0.6:
+        parser.error('cube-speed debe estar entre 0.015 y 0.6 m/s')
     rclpy.init(args=[])
-    bridge = CintaPiramideBridge(args.scene, args.cube_speed)
+    bridge = CintaPiramideBridge(args.scene, args.cube_speed, args.cinta_x, args.cinta_z,
+                                 args.y_entrada, args.y_fin)
     spin = threading.Thread(target=rclpy.spin, args=(bridge,), daemon=True)
     spin.start()
     try:

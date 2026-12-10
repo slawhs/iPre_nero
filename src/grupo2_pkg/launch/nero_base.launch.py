@@ -21,6 +21,8 @@ Ejemplos:
   ros2 launch grupo2_pkg nero_base.launch.py sensor_port:=/dev/ttyACM1
   ros2 launch grupo2_pkg nero_base.launch.py max_step_joint:=0.02     # sobrescribe ik_nero.yaml
   ros2 launch grupo2_pkg nero_base.launch.py mode:=sim                # sin brazo: MuJoCo + sensor real
+  ros2 launch grupo2_pkg nero_base.launch.py mode:=sim sensor:=false scene:=scene_nero_cubo_real.xml
+                                                                      # sim del montaje real (cubo por /control/cubo)
 """
 
 import os
@@ -42,7 +44,8 @@ def nodos(context, *args, **kwargs):
 
     # En sim el puente responde a move_j como el brazo real (ver MujocoBridge) y, si el
     # sensor real esta conectado, su sensor simulado pasa a /proximity_sim.
-    bridge_args = '-p servo_scale:=400.0 -p move_j_tau:=0.0'
+    # El sensor simulado a 40 Hz, como el Arduino.
+    bridge_args = '-p servo_scale:=400.0 -p move_j_tau:=0.0 -p proximity.rate:=40.0'
     if sensor:
         bridge_args += ' -p proximity.topic:=proximity_sim'
 
@@ -52,6 +55,7 @@ def nodos(context, *args, **kwargs):
         launch_arguments={
             'mode': modo,
             'can_port': arg('can_port'),
+            'scene': arg('scene'),
             'rviz': arg('rviz'),
             'bridge_args': bridge_args,
         }.items(),
@@ -91,6 +95,9 @@ def generate_launch_description():
                               description='ik_nero: sobrescribe alpha de ik_nero.yaml (vacio = yaml)'),
         DeclareLaunchArgument('max_step_joint', default_value='',
                               description='ik_nero: sobrescribe max_step_joint (vacio = yaml)'),
+        DeclareLaunchArgument('scene', default_value='scene_nero_arm.xml',
+                              description='Escena MuJoCo (solo mode:=sim). scene_nero_cubo_real.xml: '
+                                          'cinta, cubo y sensor del montaje real'),
         DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false'],
                               description='RViz2 (solo mode:=sim)'),
         OpaqueFunction(function=nodos),

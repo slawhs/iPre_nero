@@ -1,0 +1,78 @@
+"""Simulacion de armar_piramide_sensor con la geometria del montaje REAL y 6 cubos.
+
+Como simulacion_piramide_cinta.launch.py (nunca lanza el backend CAN real), pero con
+scene_nero_piramide_cinta_real.xml: cinta en x = -0.34 con la banda a 7 cm, sensor
+en y = -0.339 y la piramide del lado del brazo. La rutina usa los MISMOS yaml que en
+el brazo real (recoger_cubo_real.yaml + armar_piramide_sensor_real.yaml) y pide cada
+cubo a la cinta simulada (simular_cinta:=true). Cambios solo de simulacion:
+  - sin archivo de calibracion: sensor_y = -0.339 es exacto en la escena
+  - medio_cubo 0.025 (cubos de 5 cm)
+  - latencia_cierre 0.05 s (la pinza simulada llega al cubo en ~50 ms; la real ~120 ms)
+
+Ejemplos:
+  ros2 launch grupo2_pkg simulacion_piramide_sensor.launch.py
+  ros2 launch grupo2_pkg simulacion_piramide_sensor.launch.py cube_speed:=0.25
+"""
+from pathlib import Path
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, EmitEvent, ExecuteProcess, RegisterEventHandler, TimerAction
+from launch.event_handlers import OnProcessExit, OnProcessIO
+from launch.events import Shutdown
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+# Geometria de la cinta en scene_nero_piramide_cinta_real.xml / cinta_montaje_real.xml
+CINTA = ['--cinta-x', '-0.34', '--cinta-z', '0.070', '--y-entrada', '-0.26', '--y-fin', '0.42']
+
+
+def workspace():
+    for p in Path(__file__).resolve().parents:
+        if (p / 'src/agx_arm_description/scripts/mujoco_piramide_cinta.py').is_file():
+            return p
+    raise FileNotFoundError('No se encontro el workspace fuente de la piramide.')
+
+
+def generate_launch_description():
+    root = workspace()
+    model = Path(os.environ.get('NERO_MUJOCO_DIR', str(root / 'src/mujoco/agilex_arm/agilex_nero')))
+    scene = model / 'scene_nero_piramide_cinta_real.xml'
+    script = root / 'src/agx_arm_description/scripts/mujoco_piramide_cinta.py'
+    config = os.path.join(get_package_share_directory('grupo2_pkg'), 'config')
+
+    viewer = ExecuteProcess(cmd=['python3', str(script), str(scene), '--cube-speed',
+                                 LaunchConfiguration('cube_speed'), *CINTA], output='screen')
+    main = Node(package='nero_ctrl', executable='main_node', name='main_node', output='screen')
+    can = Node(package='nero_ctrl', executable='can_module', name='can_module', output='screen')
+    ik = Node(package='grupo2_pkg', executable='ik_nero', output='screen',
+              parameters=[os.path.join(config, 'ik_nero.yaml'),
+                          {'robot_path': str(model / 'scene_nero_arm.xml')}])
+    manager = Node(package='grupo2_pkg', executable='waypoint_manager', output='screen')
+    rutina = Node(package='grupo2_pkg', executable='armar_piramide_sensor', output='screen',
+                  parameters=[os.path.join(config, 'recoger_cubo_real.yaml'),
+                              os.path.join(config, 'armar_piramide_sensor_real.yaml'),
+                              {'simular_cinta': True, 'usar_calibracion': False,
+                               'sensor_y': -0.339, 'medio_cubo': 0.025, 'latencia_cierre': 0.05}])
+    start = ExecuteProcess(cmd=['ros2', 'topic', 'pub', '--once', '-w', '1',
+                                '/start_running_nodes', 'std_msgs/msg/Bool', '{data: true}'],
+                           output='screen')
+    started = False
+
+    def after_home(event):
+        nonlocal started
+        if not started and 'Published initial joint states (attempt 3/3)' in event.text.decode(errors='ignore'):
+            started = True
+            return [ik, manager, rutina]
+        return None
+
+    return LaunchDescription([
+        DeclareLaunchArgument('cube_speed', default_value='0.08',
+                              description='Velocidad de la cinta simulada (m/s, hasta 0.6)'),
+        RegisterEventHandler(OnProcessIO(target_action=can, on_stdout=after_home, on_stderr=after_home)),
+        RegisterEventHandler(OnProcessExit(target_action=viewer,
+                                           on_exit=[EmitEvent(event=Shutdown(reason='Visor cerrado'))])),
+        viewer,
+        TimerAction(period=2.0, actions=[main, can, start]),
+    ])

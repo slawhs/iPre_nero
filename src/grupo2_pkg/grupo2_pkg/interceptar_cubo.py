@@ -21,8 +21,11 @@ Fases: ESPERA -> SOBREVOLAR (abre la pinza a la vez) -> MEDIR -> BAJAR -> VERIFI
 """
 
 import math
+import os
 import time
 from collections import deque
+
+import yaml
 
 import numpy as np
 import rclpy
@@ -121,7 +124,16 @@ class InterceptarCubo(Node):
             # entre ellos). Solo se cronometra el cierre: se ordena latencia_cierre segundos
             # antes de la llegada estimada. Sin bajada que predecir (t_bajada/margen no se usan).
             'esperar_abajo': False,
-            'latencia_cierre': 0.12,                  # s, orden de cierre -> dedos cerrados
+            'latencia_cierre': 0.12,                  # s, orden de cierre -> dedos tocan el cubo
+            # Antiguedad de cada lectura al llegar (medida del URM37 + serie). Se resta del
+            # sello de tiempo. Error proporcional a la velocidad: no lo corrige la calibracion
+            # en estatico.
+            'latencia_sensor': 0.0,                   # s
+            # Calibracion del punto de agarre (calibrar_agarre): lectura del sensor con el cubo
+            # entre los dedos. Si existe y es del mismo objetivo_pinch, fija sensor_y para que
+            # esa lectura sea y_encuentro.
+            'usar_calibracion': False,
+            'archivo_calibracion': '~/.ros/grupo2/calibracion_agarre.yaml',
             # El primer movimiento solo sale desde la pose inicial: el camino de la IK depende
             # de donde parte el brazo (desde otra pose la muneca puede girar hacia un limite).
             'pose_inicial': [0.0, -0.40, 0.0, 2.0, 0.0, 0.0, 0.0],   # rad, joint1..7
@@ -139,6 +151,30 @@ class InterceptarCubo(Node):
         self.altura = float(self.altura_sobrevuelo)
         self.sobrevuelo = self.objetivo + np.array([0.0, 0.0, self.altura])
         self.y_int = float(self.y_encuentro)
+        if self.usar_calibracion:
+            self.aplicar_calibracion()
+
+    def aplicar_calibracion(self):
+        ruta = os.path.expanduser(self.archivo_calibracion)
+        if not os.path.exists(ruta):
+            self.get_logger().warn(
+                f'Sin calibracion ({ruta}): uso sensor_y = {self.sensor_y:.3f} del yaml. '
+                f'Corre calibrar_agarre_real.sh para medirla.')
+            return
+        with open(ruta) as f:
+            cal = yaml.safe_load(f)
+        objetivo_cal = np.array(cal['objetivo_pinch'], dtype=float)
+        if np.linalg.norm(objetivo_cal - self.objetivo) > 0.005:
+            self.get_logger().warn(
+                f'Calibracion de otro punto de agarre ({objetivo_cal.tolist()}, ahora '
+                f'{self.objetivo.tolist()}): NO se usa, sensor_y = {self.sensor_y:.3f}. Recalibra.')
+            return
+        anterior = self.sensor_y
+        self.sensor_y = self.y_int - float(cal['rango_agarre']) - self.medio_cubo
+        self.get_logger().info(
+            f'Calibracion del {cal.get("fecha", "?")}: cubo entre los dedos a '
+            f'{cal["rango_agarre"]:.3f} m del sensor -> sensor_y = {self.sensor_y:.3f} '
+            f'(yaml {anterior:.3f}).')
 
     def init_communications(self):
         self.pub_waypoint = self.create_publisher(Waypoint, self.waypoint_topic, 10)
@@ -150,6 +186,9 @@ class InterceptarCubo(Node):
         self.create_subscription(JointState, '/feedback/joint_states', self.joint_states_cb, 10)
 
         self.timer = self.create_timer(0.05, self.rutina_cb)
+        # El cierre (esperar_abajo) se decide a 200 Hz: a 20 Hz el redondeo seria de hasta
+        # 50 ms, 1.5 cm a 0.3 m/s.
+        self.timer_cierre = self.create_timer(0.005, self.cierre_cb)
 
     # ========================================================
     # CALLBACKS
@@ -200,7 +239,7 @@ class InterceptarCubo(Node):
     def proximity_cb(self, msg):
         if not (msg.min_range < msg.range < msg.max_range):
             return  # sin eco
-        t = Time.from_msg(msg.header.stamp).nanoseconds * 1e-9
+        t = Time.from_msg(msg.header.stamp).nanoseconds * 1e-9 - self.latencia_sensor
         y = self.sensor_y + msg.range + self.medio_cubo
         if y > self.y_max_medida:
             return  # el dedo tapa el cubo: se sigue con la ultima estimacion
@@ -280,7 +319,7 @@ class InterceptarCubo(Node):
     def expirado(self):
         return time.monotonic() - self.t0 > self.timeout
 
-    def cerca_de(self, objetivo, ori=None):
+    def cerca_de(self, objetivo, ori=None, tol=None):
         """True si ik_nero va hacia `objetivo` con orientacion `ori` (orientacion_pinch por
         defecto) y ya esta a menos de tol_pos y tol_rot de esa pose."""
         if self.ik_state is None:
@@ -296,7 +335,8 @@ class InterceptarCubo(Node):
         if abs(float(np.dot(q_ik, q))) < 0.9999 * np.linalg.norm(q_ik) * np.linalg.norm(q):
             return False  # misma posicion, otra orientacion (p. ej. el paso intermedio)
 
-        return self.ik_state.error_pos < self.tol_pos and self.ik_state.error_rot < self.tol_rot
+        tol = self.tol_pos if tol is None else tol
+        return self.ik_state.error_pos < tol and self.ik_state.error_rot < self.tol_rot
 
     def al_bajar(self):
         """Siguiente fase con la pinza abajo."""
@@ -305,6 +345,22 @@ class InterceptarCubo(Node):
     def terminar(self, mensaje, aviso=False):
         (self.get_logger().warn if aviso else self.get_logger().info)(mensaje)
         self.fase = FIN
+
+    def cierre_cb(self):
+        """esperar_abajo: ordena el cierre latencia_cierre s antes de la llegada estimada."""
+        if not self.esperar_abajo or self.fase != MEDIR or self.estimacion is None:
+            return
+        y, v, _ = self.estimacion
+        if v < self.v_min:
+            return
+        restante = self.tiempo_hasta_intercepcion()
+        if restante <= self.latencia_cierre:
+            self.t_orden_bajada = time.monotonic()
+            self.get_logger().info(
+                f'Cerrando: cubo en y = {self.y_actual():.3f} m a {v:.3f} m/s, '
+                f'llega en {restante:.3f} s (latencia_cierre {self.latencia_cierre:.3f} s).')
+            self.cambiar_fase(BAJAR)   # la pinza ya esta abajo
+            self.al_bajar()
 
     def rutina_cb(self):
         if self.fase == ESPERA:
@@ -366,14 +422,7 @@ class InterceptarCubo(Node):
                     f'tener el brazo listo.', aviso=True)
                 return
             if self.esperar_abajo:
-                if restante <= self.latencia_cierre:
-                    self.t_orden_bajada = time.monotonic()
-                    self.get_logger().info(
-                        f'Cerrando: cubo en y = {self.y_actual():.3f} m a {v:.3f} m/s, '
-                        f'llega en {restante:.3f} s (latencia_cierre {self.latencia_cierre:.3f} s).')
-                    self.cambiar_fase(BAJAR)   # la pinza ya esta abajo
-                    self.al_bajar()
-                return
+                return  # el cierre lo decide cierre_cb
             if restante <= self.t_bajada + self.margen:
                 self.enviar_pose(self.objetivo)
                 self.t_orden_bajada = time.monotonic()

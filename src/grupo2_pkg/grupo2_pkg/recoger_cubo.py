@@ -36,9 +36,9 @@ LEVANTAR = 'levantar'
 
 
 class RecogerCubo(InterceptarCubo):
-    def __init__(self):
+    def __init__(self, nombre='recoger_cubo'):
         super().__init__(
-            'recoger_cubo',
+            nombre,
             y_encuentro=0.0,    # m, centro de la pinza
             t_bajada=0.65,      # s, bajada medida en simulacion
             margen=0.1,         # s
@@ -58,6 +58,26 @@ class RecogerCubo(InterceptarCubo):
         self.levantado = self.objetivo + np.array([0.0, 0.0, self.altura_levantar])
         self.pub_gripper_directo = self.create_publisher(JointState, '/control/joint_states', 10)
         self.historial_apertura = []
+        self.t_cierre = None
+        self.t_dedos = {}      # 'mueve' / 'toca': instante (monotonic) en que la apertura cruza cada umbral
+
+    def joint_states_cb(self, msg):
+        super().joint_states_cb(msg)
+        # Latencia real del cierre, a la frecuencia de /feedback/joint_states: para ajustar
+        # latencia_cierre con datos (orden -> los dedos tocan el cubo).
+        if self.t_cierre is None or self.apertura is None:
+            return
+        ahora = time.monotonic()
+        if 'mueve' not in self.t_dedos and self.apertura < self.apertura_abierta - 0.005:
+            self.t_dedos['mueve'] = ahora
+        if 'toca' not in self.t_dedos and self.apertura <= 2 * self.medio_cubo + 0.005:
+            self.t_dedos['toca'] = ahora
+            self.get_logger().info(
+                f'Latencia del cierre: los dedos se mueven a los '
+                f'{1000 * (self.t_dedos.get("mueve", ahora) - self.t_cierre):.0f} ms y llegan al '
+                f'ancho del cubo ({100 * 2 * self.medio_cubo:.0f} cm) a los '
+                f'{1000 * (ahora - self.t_cierre):.0f} ms (latencia_cierre = '
+                f'{1000 * self.latencia_cierre:.0f} ms).')
 
     def al_bajar(self):
         if self.fase != BAJAR:
@@ -79,6 +99,8 @@ class RecogerCubo(InterceptarCubo):
         self.pub_gripper_directo.publish(msg)
         self.id_cierre = None
         self.historial_apertura = []
+        self.t_cierre = time.monotonic()
+        self.t_dedos = {}
         self.get_logger().info('Cerrando la pinza...')
         self.cambiar_fase(CERRAR)
 

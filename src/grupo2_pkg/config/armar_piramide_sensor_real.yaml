@@ -1,0 +1,21 @@
+# armar_piramide_sensor en el brazo real (armar_piramide_sensor_real.launch.py).
+# El agarre en la cinta (punto, orientacion, sensor, calibracion, latencia_cierre) se
+# carga ANTES desde recoger_cubo_real.yaml: aqui solo la piramide. Marco: base_link.
+/**:
+  ros__parameters:
+    base_piramide: [-0.18, 0.30]   # m, (x, y) del cubo central de la capa 1. IK offline (replica de ik_nero),
+                                   #    los 6 cubos con ida y vuelta al agarre: margen articular minimo 0.12 rad.
+                                   #    Toda la piramide en y >= 0.25 > y_max_medida: el sensor la ignora.
+    lado_cubo: 0.05                # m, PENDIENTE: medir el cubo real
+    ancho_max: 0.065               # m, apertura maxima con el cubo agarrado (lado_cubo + 1.5 cm; el defecto 0.05 no sirve para cubos de 5 cm)
+    t_estable: 0.3                 # s, apertura quieta para dar el agarre por hecho
+    altura_cinta: 0.07             # m, superficie de la cinta sobre el suelo
+    suelo_z: 0.0                   # m, z del suelo donde va la piramide (base_link)
+    z_transito: 0.25               # m
+    altura_aprox: 0.05             # m sobre el lugar antes de bajar a soltar
+    dedos_bajo_pinch: 0.038        # m, puntas de los dedos bajo el pinch_site (modelo)
+    holgura_dedos: 0.005           # m, puntas sobre el apoyo al soltar (el cubo cae ~1.3 cm con el agarre a z 0.10)
+    tol_colocar: 0.005             # m
+    primer_cubo: 1
+    ultimo_cubo: 6
+    max_reintentos: 5
