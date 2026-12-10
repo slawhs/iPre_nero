@@ -55,6 +55,7 @@ import mujoco
 import numpy as np
 import rclpy
 from sensor_msgs.msg import JointState
+from geometry_msgs.msg import PointStamped
 from std_msgs.msg import Float64MultiArray
 
 from grupo2_pkg import cbf_cinta
@@ -109,6 +110,9 @@ class IK_Nero_CBF(IK_Nero):
         self.jacr_cbf = np.zeros((3, self.model.nv))
 
         self.create_subscription(Float64MultiArray, '/cbf/obstaculos', self.obstaculos_cb, 10)
+        # Posición MEDIDA del pinch (FK de /feedback/joint_states): el estimador la usa
+        # para descartar los ecos de la pinza donde realmente está.
+        self.pub_pinza = self.create_publisher(PointStamped, '/cbf/pinza', 10)
         self.get_logger().info(
             f'CBF {"activa" if self.cbf_enable else "DESACTIVADA"}: colina H={self.cbf_altura:.3f} m, '
             f'sigma={self.cbf_sigma:.3f} m, gamma={self.cbf_gamma:.1f} 1/s, '
@@ -303,12 +307,24 @@ class IK_Nero_CBF(IK_Nero):
             return False
         return super().verify_stall()
 
+    def reset_progress(self):
+        # Con un objetivo que cambia en cada mensaje (barrer_cinta), ik_nero borraba el error
+        # y el estado oscilaba moving <-> waiting cada 50 ms. Se conserva el último error.
+        e_pos, e_rot = self.error_pos_norm, self.error_rot_norm
+        super().reset_progress()
+        self.error_pos_norm, self.error_rot_norm = e_pos, e_rot
+
     def inverse_kinematics(self):
         if (self.joints_state is None) or (self.desired_pose is None):
             return
 
         error = self.compute_error()   # deja self.data en la configuración actual
         self.stalled = self.verify_stall()
+        pinza = PointStamped()
+        pinza.header.stamp = self.get_clock().now().to_msg()
+        pinza.header.frame_id = 'base_link'
+        (pinza.point.x, pinza.point.y, pinza.point.z) = map(float, self.data.site_xpos[self.pinch_site_id])
+        self.pub_pinza.publish(pinza)
 
         mujoco.mj_jacSite(self.model, self.data, self.jacp, self.jacr, self.pinch_site_id)
         jac = np.vstack([self.jacp, self.jacr])[:, :7]

@@ -106,7 +106,8 @@ def generate_launch_description():
     demo = Node(
         package='grupo2_pkg', executable='esquivar_cubos_cinta', output='screen',
         parameters=[{'q_inicial': Q_TRANSITO, 'transito': True,
-                     'z': ParameterValue(LaunchConfiguration('z_espera'), value_type=float)}])
+                     'z': ParameterValue(LaunchConfiguration('z_espera'), value_type=float)}],
+        condition=IfCondition(LaunchConfiguration('demo')))
     virtuales = Node(
         package='grupo2_pkg', executable='cubos_virtuales', output='screen',
         parameters=[{'velocidad': ParameterValue(LaunchConfiguration('velocidad_virtual'), value_type=float),
@@ -163,6 +164,8 @@ def generate_launch_description():
                               description='y (base_link) del sensor real, medida en el montaje (obstaculos:=sensor)'),
         DeclareLaunchArgument('visor', default_value='true', choices=['true', 'false'],
                               description='Gemelo digital en MuJoCo (solo visualiza)'),
+        DeclareLaunchArgument('demo', default_value='true', choices=['true', 'false'],
+                              description='false: no lanza esquivar_cubos_cinta (lo usa cbf_cinta_real_barrido)'),
         DeclareLaunchArgument('start_delay', default_value='8.0',
                               description='s antes de lanzar IK, demo y cubos (tras el driver)'),
         LogInfo(msg='[cbf_real] BRAZO REAL: zona despejada y mano en la parada de emergencia.'),
