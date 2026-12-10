@@ -5,6 +5,8 @@
   ik_nero            config/ik_nero.yaml + modelo solo-brazo (scene_nero_arm.xml)
   waypoint_manager   /commands/waypoints -> /ik/desired_pose (y pinza)
   proximity_sensor   Arduino UNO R4 por USB -> /proximity (sensor:=false para no lanzarlo)
+  espejo_mujoco      (solo mode:=real) MuJoCo que copia el brazo real y ubica el cubo con el
+                     sensor (espejo:=false para no abrirlo)
 
 Las rutinas van ENCIMA de esta base y no la relanzan:
   ros2 launch grupo2_pkg nero_base.launch.py                     # T1
@@ -18,7 +20,7 @@ Parada por software: ros2 topic pub --once /commands/estop std_msgs/msg/Empty '{
 
 Ejemplos:
   ros2 launch grupo2_pkg nero_base.launch.py
-  ros2 launch grupo2_pkg nero_base.launch.py sensor_port:=/dev/ttyACM1
+  ros2 launch grupo2_pkg nero_base.launch.py sensor_port:=/dev/ttyUSB1
   ros2 launch grupo2_pkg nero_base.launch.py max_step_joint:=0.02     # sobrescribe ik_nero.yaml
   ros2 launch grupo2_pkg nero_base.launch.py mode:=sim                # sin brazo: MuJoCo + sensor real
   ros2 launch grupo2_pkg nero_base.launch.py mode:=sim sensor:=false scene:=scene_nero_cubo_real.xml
@@ -75,6 +77,11 @@ def nodos(context, *args, **kwargs):
         ik,
         Node(package='grupo2_pkg', executable='waypoint_manager', output='screen'),
     ]
+    if modo == 'real' and arg('espejo') == 'true':
+        # Solo mira: /feedback/joint_states y /proximity. Geometria y calibracion de recoger_cubo.
+        acciones.append(Node(package='grupo2_pkg', executable='espejo_mujoco', output='screen',
+                             parameters=[os.path.join(get_package_share_directory('grupo2_pkg'),
+                                                      'config', 'recoger_cubo_real.yaml')]))
     if sensor:
         acciones.append(Node(package='grupo2_pkg', executable='proximity_sensor_node',
                              output='screen', parameters=[{'port': arg('sensor_port'),
@@ -90,7 +97,7 @@ def generate_launch_description():
                               description='Interfaz CAN del brazo (solo mode:=real)'),
         DeclareLaunchArgument('sensor', default_value='true', choices=['true', 'false'],
                               description='Lanzar proximity_sensor_node (Arduino por USB)'),
-        DeclareLaunchArgument('sensor_port', default_value='/dev/ttyACM0',
+        DeclareLaunchArgument('sensor_port', default_value='/dev/ttyUSB0',
                               description='Puerto serie del Arduino del sensor'),
         DeclareLaunchArgument('mediana', default_value='3',
                               description='Filtro de mediana del sensor: lecturas por ventana (impar, 1 = sin filtro)'),
@@ -101,6 +108,8 @@ def generate_launch_description():
         DeclareLaunchArgument('scene', default_value='scene_nero_arm.xml',
                               description='Escena MuJoCo (solo mode:=sim). scene_nero_cubo_real.xml: '
                                           'cinta, cubo y sensor del montaje real'),
+        DeclareLaunchArgument('espejo', default_value='true', choices=['true', 'false'],
+                              description='mode:=real: MuJoCo espejo del brazo real y del cubo (segun el sensor)'),
         DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false'],
                               description='RViz2 (solo mode:=sim)'),
         OpaqueFunction(function=nodos),

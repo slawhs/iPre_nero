@@ -31,7 +31,7 @@ Ejemplos:
   ros2 launch grupo2_pkg simulacion_cubo.launch.py
   ros2 launch grupo2_pkg simulacion_cubo.launch.py cube_speed:=0.04 rviz:=true
   ros2 launch grupo2_pkg simulacion_cubo.launch.py routine:=interceptar_cubo
-  ros2 launch grupo2_pkg simulacion_cubo.launch.py hil:=true sensor_port:=/dev/ttyACM0
+  ros2 launch grupo2_pkg simulacion_cubo.launch.py hil:=true sensor_port:=/dev/ttyUSB0
 """
 
 import os
@@ -241,7 +241,7 @@ def generate_launch_description():
                               description='Segundos tras la pose inicial antes de arrancar la cinta'),
         DeclareLaunchArgument('hil', default_value='false', choices=['true', 'false'],
                               description='Hardware in the loop: el cubo sigue al sensor real por USB'),
-        DeclareLaunchArgument('sensor_port', default_value='/dev/ttyACM0',
+        DeclareLaunchArgument('sensor_port', default_value='/dev/ttyUSB0',
                               description='Puerto serie del Arduino del sensor (solo hil:=true)'),
         DeclareLaunchArgument('sensor_y', default_value='-0.90',
                               description='Posicion en la via (y mundo) del sensor real (solo hil:=true)'),
