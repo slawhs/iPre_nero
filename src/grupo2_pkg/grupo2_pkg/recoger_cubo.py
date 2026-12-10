@@ -27,7 +27,6 @@ import rclpy
 from rclpy.executors import ExternalShutdownException
 
 from grupo2_pkg.interceptar_cubo import BAJAR, FIN, InterceptarCubo
-from sensor_msgs.msg import JointState
 
 ESPERAR_CIERRE = 'esperar_cierre'
 
@@ -52,17 +51,10 @@ class RecogerCubo(InterceptarCubo):
             't_estable': 0.5,             # s
             'altura_levantar': 0.10,      # m
             'retraso_cierre': 0.0,        # s, espera abajo antes de cerrar (0 = cerrar al llegar)
-            # El driver real a veces ignora una orden suelta de /control/joint_states: se repite
-            # cada periodo_repetir_pinza s hasta que la pinza empieza a moverse (max t_repetir_pinza).
-            'periodo_repetir_pinza': 0.04,  # s
-            't_repetir_pinza': 2.0,         # s
         }
         for k, v in p.items():
             setattr(self, k, self.declare_parameter(k, v).value)
         self.levantado = self.objetivo + np.array([0.0, 0.0, self.altura_levantar])
-        self.pub_gripper_directo = self.create_publisher(JointState, '/control/joint_states', 10)
-        self.orden_pinza = None     # orden directa en curso: [ancho, apertura_inicial, t0, t_ultimo, envios]
-        self.create_timer(0.01, self.repetir_pinza_cb)
         self.historial_apertura = []
         self.t_cierre = None
         self.t_dedos = {}      # 'mueve' / 'toca': instante (monotonic) en que la apertura cruza cada umbral
@@ -85,46 +77,6 @@ class RecogerCubo(InterceptarCubo):
                 f'{1000 * (ahora - self.t_cierre):.0f} ms (latencia_cierre = '
                 f'{1000 * self.latencia_cierre:.0f} ms).')
 
-    def pinza_directa(self, ancho):
-        """Orden directa a la pinza (sin cola), repetida hasta que la pinza responde."""
-        ahora = time.monotonic()
-        self.orden_pinza = [float(ancho), self.apertura, ahora, ahora, 1]
-        self.publicar_pinza(ancho)
-
-    def publicar_pinza(self, ancho):
-        msg = JointState()
-        msg.header.stamp = self.get_clock().now().to_msg()
-        msg.name = ['gripper']
-        msg.position = [float(ancho)]
-        self.pub_gripper_directo.publish(msg)
-
-    def repetir_pinza_cb(self):
-        if self.orden_pinza is None:
-            return
-        ancho, inicial, t0, t_ultimo, envios = self.orden_pinza
-        ahora = time.monotonic()
-        # Responde: ya se movio 5 mm hacia la orden, o ya esta ahi.
-        if self.apertura is not None and (
-                abs(self.apertura - ancho) < 0.005
-                or (inicial is not None and abs(self.apertura - inicial) > 0.005
-                    and abs(self.apertura - ancho) < abs(inicial - ancho))):
-            if envios > 1:
-                self.get_logger().warn(
-                    f'La pinza respondio tras {envios} envios de la orden ({1000 * (ahora - t0):.0f} ms): '
-                    f'el driver ignoro {envios - 1}.')
-            self.orden_pinza = None
-            return
-        if ahora - t0 > self.t_repetir_pinza:
-            self.get_logger().error(
-                f'La pinza no responde a la orden {100 * ancho:.1f} cm tras {envios} envios '
-                f'({self.t_repetir_pinza:.1f} s).')
-            self.orden_pinza = None
-            return
-        if ahora - t_ultimo >= self.periodo_repetir_pinza:
-            self.publicar_pinza(ancho)
-            self.orden_pinza[3] = ahora
-            self.orden_pinza[4] += 1
-
     def al_bajar(self):
         if self.fase != BAJAR:
             return  # ya se ordeno el cierre (anticipado o al llegar)
@@ -135,11 +87,10 @@ class RecogerCubo(InterceptarCubo):
         self.cerrar()
 
     def cerrar(self):
-        # Siempre directo al gripper (como hace waypoint_manager): por la cola, el cierre
-        # esperaba a que waypoint_manager diera por terminada la bajada (~0.65 s extra en
-        # el brazo real) y el cubo ya habia pasado.
-        self.pinza_directa(self.apertura_cerrada)
-        self.id_cierre = None
+        # Por la cola, como el resto de los comandos: con esperar_abajo la cola ya esta
+        # vacia (la bajada termino hace rato), asi que waypoint_manager lo ejecuta en el
+        # siguiente ciclo (20 Hz) y es el quien reenvia la orden si el driver la ignora.
+        self.id_cierre = self.enviar_gripper(self.apertura_cerrada)
         self.historial_apertura = []
         self.t_cierre = time.monotonic()
         self.t_dedos = {}
@@ -173,8 +124,7 @@ class RecogerCubo(InterceptarCubo):
             elif self.agarre_estable() and self.apertura <= self.ancho_max:
                 self.get_logger().info(
                     f'Cubo agarrado (apertura {100 * self.apertura:.1f} cm). Levantando...')
-                if self.id_cierre is not None:
-                    self.cancelar(self.id_cierre)
+                self.cancelar(self.id_cierre)
                 self.enviar_pose(self.levantado)
                 self.cambiar_fase(LEVANTAR)
             elif self.expirado():

@@ -79,6 +79,9 @@ class WaypointManager(Node):
 
         self.pos_setpoint = None
         self.gripper_setpoint = None
+        self.gripper_sends = None       # envíos de la orden de pinza en curso (None = no hay reenvío pendiente)
+        self.gripper_last_send = None   # momento del último envío
+        self.gripper_start_width = None # apertura justo antes de la orden, para saber si la pinza se movió
         self.home_sent = False          # True cuando ya se mandó la pose inicial tras abortar
 
         self.setup_parameters()
@@ -95,12 +98,21 @@ class WaypointManager(Node):
         self.declare_parameter("move_timeout", 15.0)        # s, solo para volver a la pose inicial
         self.declare_parameter("gripper_timeout", 10.0)     # s
         self.declare_parameter("ik_timeout", 1.0)           # s sin respuesta útil de ik_nero para abortar
+        # El driver real a veces ignora una orden suelta de pinza: se reenvía cada
+        # gripper_retry_period s (como mucho una vez por ciclo) hasta que la pinza se mueve
+        # gripper_moved m, y se deja de reenviar pasados gripper_retry_window s.
+        self.declare_parameter("gripper_retry_period", 0.04)  # s
+        self.declare_parameter("gripper_retry_window", 2.0)   # s
+        self.declare_parameter("gripper_moved", 0.005)        # m
 
         self.gripper_tolerance = self.get_parameter("gripper_tolerance").value
         self.joint_tolerance = self.get_parameter("joint_tolerance").value
         self.move_timeout = self.get_parameter("move_timeout").value
         self.gripper_timeout = self.get_parameter("gripper_timeout").value
         self.ik_timeout = self.get_parameter("ik_timeout").value
+        self.gripper_retry_period = self.get_parameter("gripper_retry_period").value
+        self.gripper_retry_window = self.get_parameter("gripper_retry_window").value
+        self.gripper_moved = self.get_parameter("gripper_moved").value
 
     def init_communications(self):
         # Publishers
@@ -263,6 +275,63 @@ class WaypointManager(Node):
 
         self.gripper_setpoint = float(width)
 
+    def gripper_responded(self):
+        """True si la pinza ya está en la apertura pedida o se movió hacia ella."""
+        if self.gripper_width is None:
+            return False
+
+        error = abs(self.gripper_width - self.gripper_setpoint)
+
+        if error < self.gripper_tolerance:
+            return True
+
+        if self.gripper_start_width is None:
+            return False
+
+        se_movio = abs(self.gripper_width - self.gripper_start_width) > self.gripper_moved
+        se_acerco = error < abs(self.gripper_start_width - self.gripper_setpoint)
+
+        return se_movio and se_acerco
+
+    def retry_gripper_waypoint(self):
+        """Reenvía la orden de pinza hasta que la pinza responde.
+
+        El driver real a veces ignora una orden suelta: sin esto la etapa se comía el
+        gripper_timeout completo sin que la pinza se moviera. Es el mismo latido que
+        MOVING hace con la pose, pero acotado a gripper_retry_window.
+        """
+        if self.gripper_sends is None:
+            return
+
+        now = time.monotonic()
+
+        if self.gripper_responded():
+            if self.gripper_sends > 1:
+                self.get_logger().warn(
+                    f"La pinza respondió tras {self.gripper_sends} envíos "
+                    f"({1000 * (now - self.t0):.0f} ms): el driver ignoró {self.gripper_sends - 1}."
+                )
+
+            self.gripper_sends = None
+
+            return
+
+        if now - self.t0 > self.gripper_retry_window:
+            self.get_logger().error(
+                f"La pinza no responde a {100 * self.gripper_setpoint:.1f} cm tras "
+                f"{self.gripper_sends} envíos ({self.gripper_retry_window:.1f} s)."
+            )
+
+            self.gripper_sends = None
+
+            return
+
+        if now - self.gripper_last_send >= self.gripper_retry_period:
+            self.send_gripper_waypoint(self.gripper_setpoint)
+
+            self.gripper_last_send = now
+            self.gripper_sends += 1
+
     def hold_current_position(self):
         """Clava el brazo donde está.
 
@@ -412,7 +481,12 @@ class WaypointManager(Node):
 
                 self.next_stage(MOVING)
             else:
+                self.gripper_start_width = self.gripper_width
+
                 self.send_gripper_waypoint(waypoint["gripper_width"])
+
+                self.gripper_sends = 1
+                self.gripper_last_send = time.monotonic()
 
                 self.get_logger().info(f"Ejecutando id={waypoint['id']} gripper: {100 * waypoint['gripper_width']:.1f} cm")
 
@@ -457,6 +531,8 @@ class WaypointManager(Node):
         # Esperar que el gripper llegue a la apertura pedida
         # ----------------------------------------------------
         if self.stage == GRIPPER:
+            self.retry_gripper_waypoint()
+
             if self.gripper_width is None:
                 return
 

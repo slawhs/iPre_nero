@@ -78,8 +78,8 @@
     ancho_max: 0.065            # m, apertura maxima con el cubo agarrado (cubo de 5 cm: ~4.4-5 cm)
     estable: 0.005              # m, variacion maxima de apertura para dar el agarre por estable
     t_estable: 0.5              # s, tiempo con la apertura estable
-    periodo_repetir_pinza: 0.04 # s, la orden directa a la pinza se repite hasta que responde (el driver a veces ignora una)
-    t_repetir_pinza: 2.0        # s, maximo repitiendo
+    # El cierre va por la cola de waypoint_manager, que es quien reenvia la orden si el
+    # driver la ignora (sus parametros gripper_retry_period / gripper_retry_window).
 
     # ---------------- Llegada a las poses y esperas ----------------
     tol_pos: 0.015              # m, error de pinza para dar una pose por alcanzada
