@@ -32,6 +32,7 @@ ESPERAR_CIERRE = 'esperar_cierre'
 
 CERRAR = 'cerrar'
 LEVANTAR = 'levantar'
+BAILAR = 'bailar'
 
 
 class RecogerCubo(InterceptarCubo):
@@ -44,13 +45,21 @@ class RecogerCubo(InterceptarCubo):
             y_max_medida=-0.06,  # m, desde aqui el dedo delantero tapa el cubo
         )
         p = {
-            'apertura_cerrada': 0.0,      # m, orden de cierre
+            'apertura_cerrada': 0.035,    # m, orden de cierre (no hasta 0: el cubo de 5 cm lo frena antes)
+            'margen_sin_cubo': 0.003,     # m, la pinza a menos de esto de apertura_cerrada = no hay cubo
             'ancho_min': 0.03,            # m, apertura minima con el cubo entre los dedos
             'ancho_max': 0.05,            # m
             'estable': 0.005,             # m, variacion maxima de apertura en t_estable
             't_estable': 0.5,             # s
             'altura_levantar': 0.10,      # m
             'retraso_cierre': 0.0,        # s, espera abajo antes de cerrar (0 = cerrar al llegar)
+            # Festejo al levantar el cubo: un infinito (lemniscata) en el plano y-z alrededor
+            # del punto levantado, por waypoints.
+            'baile': True,
+            'baile_ancho': 0.04,          # m, medio ancho del infinito (en y)
+            'baile_alto': 0.02,           # m, medio alto de cada lazo (en z)
+            'baile_puntos': 16,
+            'baile_tol': 0.01,            # m, se pasa al siguiente punto a esta distancia
         }
         for k, v in p.items():
             setattr(self, k, self.declare_parameter(k, v).value)
@@ -97,6 +106,12 @@ class RecogerCubo(InterceptarCubo):
         self.get_logger().info('Cerrando la pinza...')
         self.cambiar_fase(CERRAR)
 
+    def sin_cubo(self):
+        """La pinza cerro sin cubo: bajo ancho_min, o llego a la apertura ordenada (nada la freno)."""
+        return self.apertura is not None and (
+            self.apertura < self.ancho_min
+            or self.apertura <= self.apertura_cerrada + self.margen_sin_cubo)
+
     def agarre_estable(self):
         """True si la apertura lleva t_estable segundos quieta; devuelve tambien la apertura."""
         ahora = time.monotonic()
@@ -117,7 +132,7 @@ class RecogerCubo(InterceptarCubo):
         if self.fase == CERRAR:
             if self.apertura is None:
                 return
-            if self.apertura < self.ancho_min:
+            if self.sin_cubo():
                 self.terminar(
                     f'NO AGARRADO: la pinza cerro hasta {100 * self.apertura:.1f} cm sin cubo.',
                     aviso=True)
@@ -131,14 +146,36 @@ class RecogerCubo(InterceptarCubo):
                 self.terminar('La pinza no termino de cerrar.', aviso=True)
 
         elif self.fase == LEVANTAR:
-            if self.apertura is not None and self.apertura < self.ancho_min:
+            if self.sin_cubo():
                 self.terminar('NO LEVANTADO: el cubo se solto al subir.', aviso=True)
             elif self.cerca_de(self.levantado):
-                self.terminar(
+                self.get_logger().info(
                     f'LEVANTADO: cubo sujeto {100 * self.altura_levantar:.0f} cm arriba '
                     f'(apertura {100 * self.apertura:.1f} cm).')
+                if not self.baile:
+                    self.terminar('Listo.')
+                    return
+                # Infinito: y = baile_ancho sin(s), z = baile_alto sin(2s); termina en el centro
+                s = np.linspace(0.0, 2 * np.pi, int(self.baile_puntos) + 1)[1:]
+                self.puntos_baile = [self.levantado + np.array([0.0, self.baile_ancho * np.sin(k),
+                                                                self.baile_alto * np.sin(2 * k)])
+                                     for k in s]
+                self.get_logger().info('Bailando: un infinito con el cubo.')
+                self.enviar_pose(self.puntos_baile[0])
+                self.cambiar_fase(BAILAR)
             elif self.expirado():
                 self.terminar('No se alcanzo la altura de levantamiento.', aviso=True)
+
+        elif self.fase == BAILAR:
+            if self.cerca_de(self.puntos_baile[0], tol=self.baile_tol):
+                self.puntos_baile.pop(0)
+                if not self.puntos_baile:
+                    self.terminar('LEVANTADO y bailado.')
+                    return
+                self.enviar_pose(self.puntos_baile[0])
+                self.t0 = time.monotonic()
+            elif self.expirado():
+                self.terminar('El baile no termino (punto inalcanzable?). El cubo sigue agarrado.')
 
         elif self.fase != FIN:
             super().rutina_cb()

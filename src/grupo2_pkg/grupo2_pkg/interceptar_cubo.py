@@ -122,6 +122,12 @@ class InterceptarCubo(Node):
             # 5 en avance_movimiento y al menos orden_movimiento de los pares de lecturas estan en
             # orden (la posterior mas lejos). Las medianas ignoran picos sueltos. Antes de eso no
             # se mide la velocidad ni se cierra; las lecturas del cubo quieto se descartan.
+            # Al poner el cubo en la cinta la mano y el cubo recien apoyado dan lecturas raras:
+            # con ignorar_inicio, si el sensor ve algo a menos de rango_ignorar se descartan
+            # t_ignorar_inicio s de lecturas desde ahi. Lo que aparece mas lejos no se descarta.
+            'ignorar_inicio': False,
+            't_ignorar_inicio': 0.5,                  # s
+            'rango_ignorar': 0.15,                    # m, lectura del sensor "muy cerca"
             'lecturas_movimiento': 16,                # 0.4 s a 40 Hz
             'avance_movimiento': 0.008,               # m
             'orden_movimiento': 0.75,                 # fraccion de pares en orden (0.5 = ruido)
@@ -235,6 +241,7 @@ class InterceptarCubo(Node):
         """Olvida las lecturas anteriores (cada cubo nuevo)."""
         self.muestras = deque()
         self.estimacion = None
+        self.t_deteccion = None         # (linea) primera lectura en la zona de medida
         self.t_arranque = None          # (linea) primera estimacion con el cubo en marcha
         self.muestras_cubo = []         # (t, y) desde t_arranque, para promediar velocidades
         self.v_promedio = None
@@ -339,6 +346,14 @@ class InterceptarCubo(Node):
         y = self.sensor_y + msg.range + self.medio_cubo
         if y > self.y_max_medida:
             return  # el dedo tapa el cubo: se sigue con la ultima estimacion
+        if self.ignorar_inicio and self.fase == MEDIR and self.t_arranque is None:
+            if self.t_deteccion is None and msg.range < self.rango_ignorar:
+                self.t_deteccion = t
+                self.get_logger().info(
+                    f'Algo muy cerca del sensor ({100 * msg.range:.1f} cm): ignoro '
+                    f'{self.t_ignorar_inicio:.2f} s de lecturas.')
+            if self.t_deteccion is not None and t - self.t_deteccion < self.t_ignorar_inicio:
+                return
         self.muestras.append((t, y))
         while self.muestras and t - self.muestras[0][0] > self.ventana:
             self.muestras.popleft()

@@ -60,7 +60,10 @@ def nodos(context, *args, **kwargs):
     # ajuste_t/ajuste_k/ajuste_dist:= activan ajuste_velocidad con ese valor (vacio = el del yaml)
     ajuste = {k: float(arg(k)) for k in ('ajuste_t', 'ajuste_k', 'ajuste_dist') if arg(k)}
     # latencia_cierre/t_velocidades:= sobrescriben el yaml (vacio = el del yaml)
-    extra += [{k: float(arg(k))} for k in ('latencia_cierre', 't_velocidades') if arg(k)]
+    extra += [{k: float(arg(k))} for k in ('latencia_cierre', 't_velocidades', 'apertura_cerrada',
+                                           't_ignorar_inicio') if arg(k)]
+    if arg('ignorar_inicio'):
+        extra.append({'ignorar_inicio': arg('ignorar_inicio') == 'true'})
     if ajuste:
         extra.append({'ajuste_velocidad': True, **ajuste})
         acciones.append(LogInfo(msg=f'[{ROUTINE}_real] Ajuste del cierre por velocidad: {ajuste}'))
@@ -78,6 +81,12 @@ def generate_launch_description():
         DeclareLaunchArgument('modo_sensor', default_value='', choices=['', 'linea', 'lateral'],
                               description="Sensor: 'linea' (al inicio de la cinta) o 'lateral' "
                                           "(al costado, antes del agarre). Vacio = el del yaml"),
+        DeclareLaunchArgument('ignorar_inicio', default_value='', choices=['', 'true', 'false'],
+                              description='true: ignora las primeras lecturas al poner el cubo (vacio = yaml)'),
+        DeclareLaunchArgument('t_ignorar_inicio', default_value='',
+                              description='s de lecturas ignoradas con ignorar_inicio (vacio = yaml, 0.5)'),
+        DeclareLaunchArgument('apertura_cerrada', default_value='',
+                              description='m, hasta donde cierra la pinza (vacio = yaml, 0.035)'),
         DeclareLaunchArgument('latencia_cierre', default_value='',
                               description='s, orden de cierre -> dedos en el cubo (vacio = yaml)'),
         DeclareLaunchArgument('t_velocidades', default_value='',

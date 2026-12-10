@@ -215,7 +215,7 @@ class ArmarPiramideSensor(RecogerCubo):
             return
 
         if self.fase == LEVANTAR and self.cerca_de(self.levantado):
-            if self.apertura is not None and self.apertura < self.ancho_min:
+            if self.sin_cubo():
                 self.terminar('NO LEVANTADO: el cubo se solto al subir.', aviso=True)
                 return
             self.get_logger().info(
@@ -226,7 +226,7 @@ class ArmarPiramideSensor(RecogerCubo):
             return
 
         if self.fase == COLOCAR:
-            if self.cargando and self.apertura is not None and self.apertura < self.ancho_min:
+            if self.cargando and self.sin_cubo():
                 # Se cayo en el camino: no se sabe donde quedo.
                 self.cargando = False
                 self.get_logger().warn(

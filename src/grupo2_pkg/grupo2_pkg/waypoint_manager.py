@@ -20,6 +20,8 @@ Comandos propios:
   escucha  /commands/waypoints       grupo2_interfaces/Waypoint  -> encolar un comando
   escucha  /commands/cancel_waypoint std_msgs/UInt16             -> cancelar por id (0 = todo)
   escucha  /commands/estop           std_msgs/Empty              -> parada: vacia la cola y clava el brazo
+  escucha  /commands/home            std_msgs/Empty              -> vacia la cola y vuelve a la pose inicial
+                                                                 (Enter en la terminal de nero_base)
 """
 
 import math
@@ -126,6 +128,7 @@ class WaypointManager(Node):
         self.create_subscription(Waypoint, "/commands/waypoints", self.waypoint_cb, 50)
         self.create_subscription(UInt16, "/commands/cancel_waypoint", self.cancel_waypoint_cb, 10)
         self.create_subscription(Empty, "/commands/estop", self.estop_cb, 10)
+        self.create_subscription(Empty, "/commands/home", self.home_cb, 10)
 
         # Timers: 20 Hz, porque en MOVING la pose se repite como latido (ik_nero se detiene si deja de llegar)
         self.timer = self.create_timer(0.05, self.routine_cb)
@@ -236,6 +239,13 @@ class WaypointManager(Node):
         self.get_logger().error(f"E-STOP: {pending} comandos descartados." + ("" if held else " Sin feedback articular: NO se pudo frenar el brazo."))
 
         self.next_stage(IDLE)
+    def home_cb(self, msg):          #? Volver a la pose inicial: vacía la cola y usa el camino del aborto
+        pending = len(self.waypoints_queue) + (1 if self.active_waypoint is not None else 0)
+        self.get_logger().warn(f"HOME pedido: {pending} comandos descartados. Volviendo a la pose inicial.")
+        self.waypoints_queue.clear()
+        self.active_waypoint = None
+        self.home_sent = False
+        self.next_stage(GOING_HOME, self.move_timeout)
     # ==================================
 
 

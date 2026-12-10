@@ -55,6 +55,10 @@
                                 #    arranca (cerca del sensor la lectura es mejor). 0 o 1 = la del ajuste en curso
     t_velocidades: 2.0          # s; si el cubo deja la zona de medida antes, se reparte lo que haya
     min_muestras: 4             # lecturas minimas para el ajuste
+    ignorar_inicio: false       # true: si el sensor ve algo a menos de rango_ignorar (la mano al poner el
+                                #    cubo), descarta t_ignorar_inicio s de lecturas. Flag: ignorar_inicio:=true
+    t_ignorar_inicio: 0.5       # s
+    rango_ignorar: 0.15         # m, lectura del sensor que cuenta como "muy cerca"
     lecturas_movimiento: 16     # el cubo esta "en marcha" cuando en estas ultimas lecturas (0.4 s)...
     avance_movimiento: 0.008    # m, ...la mediana de las ultimas 5 supera a la de las primeras 5 en esto...
     orden_movimiento: 0.75      # ...y esta fraccion de pares de lecturas va en orden. Antes no se mide ni se cierra
@@ -76,7 +80,13 @@
     # ---------------- Pinza ----------------
     apertura_abierta: 0.10      # m, apertura al esperar el cubo
     umbral_abierto: 0.085       # m, apertura minima para darla por abierta
-    apertura_cerrada: 0.0       # m, orden de cierre
+    baile: true                 # al levantar el cubo hace un infinito (waypoints) alrededor del punto levantado
+    baile_ancho: 0.04           # m, medio ancho del infinito (y)
+    baile_alto: 0.02            # m, medio alto de cada lazo (z)
+    baile_puntos: 16
+    baile_tol: 0.01             # m, pasa al siguiente punto a esta distancia
+    apertura_cerrada: 0.035     # m, orden de cierre (no hasta 0). Flag: apertura_cerrada:=
+    margen_sin_cubo: 0.003      # m, la pinza a menos de esto de apertura_cerrada = cerro sin cubo
     ancho_min: 0.03             # m, cerro mas que esto = no hay cubo ('NO AGARRADO')
     ancho_max: 0.065            # m, apertura maxima con el cubo agarrado (cubo de 5 cm: ~4.4-5 cm)
     estable: 0.005              # m, variacion maxima de apertura para dar el agarre por estable

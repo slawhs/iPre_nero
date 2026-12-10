@@ -65,6 +65,8 @@ class EspejoMujoco(Node):
             'modo_sensor': 'linea',
             'ancho_min': 0.035,
             'ancho_max': 0.065,
+            'apertura_cerrada': 0.035,
+            'margen_sin_cubo': 0.003,
             'altura_cinta': 0.07,               # m, superficie de la banda
             'y_fin_cinta': 0.42,                # m, el cubo no pasa de aqui
             't_extrapolar': 3.0,                # s siguiendo al cubo sin lecturas
@@ -220,6 +222,7 @@ class EspejoMujoco(Node):
             # Agarre: pinza quieta 0.2 s al ancho de un cubo con el cubo entre los dedos (un
             # cierre sin cubo pasa por ese ancho sin detenerse)
             if (ancho is not None and self.ancho_min - 0.005 <= ancho <= self.ancho_max
+                    and ancho > self.apertura_cerrada + self.margen_sin_cubo
                     and np.linalg.norm(cubo - pinch) < 0.035):
                 if self.t_banda is None:
                     self.t_banda = time.monotonic()

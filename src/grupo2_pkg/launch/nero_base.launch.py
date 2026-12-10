@@ -5,6 +5,9 @@
   ik_nero            config/ik_nero.yaml + modelo solo-brazo (scene_nero_arm.xml)
   waypoint_manager   /commands/waypoints -> /ik/desired_pose (y pinza)
   proximity_sensor   Arduino UNO R4 por USB -> /proximity (sensor:=false para no lanzarlo)
+  Teclas en esta terminal (teclas:=false para desactivarlas):
+                     Enter   -> /commands/home: el brazo vuelve a la pose inicial
+                     Espacio -> abre la pinza (directo a /control/joint_states, sin cola)
   espejo_mujoco      (solo mode:=real) MuJoCo que copia el brazo real y ubica el cubo con el
                      sensor (espejo:=false para no abrirlo)
 
@@ -27,7 +30,12 @@ Ejemplos:
                                                                       # sim del montaje real (cubo por /control/cubo)
 """
 
+import atexit
 import os
+import sys
+import termios
+import threading
+import tty
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -35,6 +43,49 @@ from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogI
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.ros_adapters import get_ros_node
+from sensor_msgs.msg import JointState
+from std_msgs.msg import Empty
+
+APERTURA_ABIERTA = 0.1   # m
+
+
+def escuchar_teclas(context):
+    """Teclas en la terminal del launch: Enter -> /commands/home, Espacio -> abrir la pinza.
+
+    La terminal pasa a modo tecla a tecla y sin eco (Ctrl-C sigue funcionando) y se restaura al salir.
+    """
+    if not sys.stdin or not sys.stdin.isatty():
+        return
+    nodo = get_ros_node(context)
+    pub_home = nodo.create_publisher(Empty, '/commands/home', 10)
+    pub_pinza = nodo.create_publisher(JointState, '/control/joint_states', 10)
+    fd = sys.stdin.fileno()
+    original = termios.tcgetattr(fd)
+    atexit.register(termios.tcsetattr, fd, termios.TCSADRAIN, original)
+    tty.setcbreak(fd)
+    modo = termios.tcgetattr(fd)
+    modo[3] &= ~termios.ECHO
+    termios.tcsetattr(fd, termios.TCSADRAIN, modo)
+
+    def leer():
+        while True:
+            c = os.read(fd, 1)
+            if not c:
+                return
+            if c in (b'\n', b'\r'):
+                pub_home.publish(Empty())
+                print('[nero_base] Enter: brazo a la pose inicial (/commands/home).', flush=True)
+            elif c == b' ':
+                msg = JointState()
+                msg.header.stamp = nodo.get_clock().now().to_msg()
+                msg.name = ['gripper']
+                msg.position = [APERTURA_ABIERTA]
+                for _ in range(3):   # el driver a veces ignora una orden suelta
+                    pub_pinza.publish(msg)
+                print(f'[nero_base] Espacio: abriendo la pinza a {100 * APERTURA_ABIERTA:.0f} cm.', flush=True)
+
+    threading.Thread(target=leer, daemon=True).start()
 
 
 def nodos(context, *args, **kwargs):
@@ -71,8 +122,12 @@ def nodos(context, *args, **kwargs):
               parameters=[os.path.join(get_package_share_directory('grupo2_pkg'), 'config',
                                        'ik_nero.yaml'), ik_override])
 
+    if arg('teclas') == 'true':
+        escuchar_teclas(context)
     acciones = [
-        LogInfo(msg=f'[nero_base] mode={modo} can_port={arg("can_port")} sensor={sensor}'),
+        LogInfo(msg=f'[nero_base] mode={modo} can_port={arg("can_port")} sensor={sensor}'
+                    + (' | Enter = brazo a la pose inicial, Espacio = abrir pinza'
+                       if arg('teclas') == 'true' else '')),
         driver,
         ik,
         Node(package='grupo2_pkg', executable='waypoint_manager', output='screen'),
@@ -108,6 +163,8 @@ def generate_launch_description():
         DeclareLaunchArgument('scene', default_value='scene_nero_arm.xml',
                               description='Escena MuJoCo (solo mode:=sim). scene_nero_cubo_real.xml: '
                                           'cinta, cubo y sensor del montaje real'),
+        DeclareLaunchArgument('teclas', default_value='true', choices=['true', 'false'],
+                              description='Teclas en la terminal del launch: Enter = pose inicial, Espacio = abrir pinza'),
         DeclareLaunchArgument('espejo', default_value='true', choices=['true', 'false'],
                               description='mode:=real: MuJoCo espejo del brazo real y del cubo (segun el sensor)'),
         DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false'],
