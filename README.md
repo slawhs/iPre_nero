@@ -1,5 +1,21 @@
 # iPre_nero
 
+## Tarea 2
+
+```
+cd ~/iPre_nero
+source install/setup.bash
+ros2 launch grupo2_pkg cbf_cinta_real.launch.py obstaculos:=sensor sensor_port:=/dev/ttyACM0
+ros2 launch grupo2_pkg cbf_cinta_real_barrido.launch.py obstaculos:=sensor sensor_port:=/dev/ttyACM0
+```
+
+## Tarea 3
+
+```
+cd ~/iPre_nero
+source install/setup.bash
+ros2 launch oculus_reader teleop_single_nero_real.launch.py start_driver:=true
+```
 
 ## Quick Start
 
