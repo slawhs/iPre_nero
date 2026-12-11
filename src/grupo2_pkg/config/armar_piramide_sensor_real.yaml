@@ -17,9 +17,12 @@
     dedos_bajo_pinch: 0.038        # m, puntas de los dedos bajo el pinch_site (modelo)
     holgura_dedos: 0.005           # m, puntas sobre el apoyo al soltar (el cubo cae ~1.3 cm con el agarre a z 0.10)
     tol_colocar: 0.005             # m
-    altura_soltado: 0.0            # m sumados a la z de soltado de TODAS las capas (launch: altura_soltado:=0.008).
+    altura_soltado: 0.008          # m sumados a la z de soltado de TODAS las capas (launch: altura_soltado:=X).
                                    #    Positivo = suelta mas arriba. Para corregir el empuje contra la mesa sin
                                    #    tocar suelo_z / altura_cinta / objetivo_pinch, que son la geometria real.
+                                   #    0.008 validado en el brazo real el 2026-12-11: con 0 el brazo empujaba el
+                                   #    cubo contra la mesa; con 0.008 se armo la piramide completa (6/6, sin
+                                   #    reintentos) en dos corridas seguidas.
     primer_cubo: 1
     ultimo_cubo: 6
     max_reintentos: 5
