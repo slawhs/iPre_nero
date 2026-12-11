@@ -551,7 +551,7 @@ class InterceptarCubo(Node):
     def expirado(self):
         return time.monotonic() - self.t0 > self.timeout
 
-    def cerca_de(self, objetivo, rpy=None, tol=None):
+    def cerca_de(self, objetivo, rpy=None, tol=None, tol_rot=None):
         """True si ik_nero va hacia `objetivo` con orientacion `rpy` en grados (rpy_pinch por
         defecto) y ya esta a menos de tol_pos y tol_rot de esa pose."""
         if self.ik_state is None:
@@ -569,7 +569,8 @@ class InterceptarCubo(Node):
             return False  # misma posicion, otra orientacion (p. ej. el paso intermedio)
 
         tol = self.tol_pos if tol is None else tol
-        return self.ik_state.error_pos < tol and self.ik_state.error_rot < self.tol_rot
+        tol_rot = self.tol_rot if tol_rot is None else tol_rot
+        return self.ik_state.error_pos < tol and self.ik_state.error_rot < tol_rot
 
     def al_bajar(self):
         """Siguiente fase con la pinza abajo."""
