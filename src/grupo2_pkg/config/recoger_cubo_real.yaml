@@ -84,11 +84,12 @@
     # ---------------- Pinza ----------------
     apertura_abierta: 0.10      # m, apertura al esperar el cubo
     umbral_abierto: 0.085       # m, apertura minima para darla por abierta
-    baile: true                 # al levantar el cubo hace un infinito (waypoints) alrededor del punto levantado
+    baile: false                # true: al levantar el cubo hace UN infinito (baile_puntos waypoints) y termina
     baile_ancho: 0.04           # m, medio ancho del infinito (y)
     baile_alto: 0.02            # m, medio alto de cada lazo (z)
-    baile_puntos: 16
-    baile_tol: 0.01             # m, pasa al siguiente punto a esta distancia
+    baile_puntos: 12
+    baile_tol: 0.015            # m, a esta distancia pasa al siguiente punto sin detenerse
+    baile_giro: 8.0             # grados, giro de la pinza ida y vuelta (20 no alcanzable en sim; 0 = sin giro, el mas rapido)
     apertura_cerrada: 0.035     # m, orden de cierre (no hasta 0). Flag: apertura_cerrada:=
     margen_sin_cubo: 0.003      # m, la pinza a menos de esto de apertura_cerrada = cerro sin cubo
     ancho_min: 0.03             # m, cerro mas que esto = no hay cubo ('NO AGARRADO')

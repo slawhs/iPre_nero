@@ -64,6 +64,8 @@ def nodos(context, *args, **kwargs):
                                            't_ignorar_inicio') if arg(k)]
     if arg('ignorar_inicio'):
         extra.append({'ignorar_inicio': arg('ignorar_inicio') == 'true'})
+    if arg('baile'):
+        extra.append({'baile': arg('baile') == 'true'})
     if ajuste:
         extra.append({'ajuste_velocidad': True, **ajuste})
         acciones.append(LogInfo(msg=f'[{ROUTINE}_real] Ajuste del cierre por velocidad: {ajuste}'))
@@ -81,6 +83,8 @@ def generate_launch_description():
         DeclareLaunchArgument('modo_sensor', default_value='', choices=['', 'linea', 'lateral'],
                               description="Sensor: 'linea' (al inicio de la cinta) o 'lateral' "
                                           "(al costado, antes del agarre). Vacio = el del yaml"),
+        DeclareLaunchArgument('baile', default_value='', choices=['', 'true', 'false'],
+                              description='true: al levantar el cubo hace un infinito y termina (vacio = yaml, false)'),
         DeclareLaunchArgument('ignorar_inicio', default_value='', choices=['', 'true', 'false'],
                               description='true: ignora las primeras lecturas al poner el cubo (vacio = yaml)'),
         DeclareLaunchArgument('t_ignorar_inicio', default_value='',

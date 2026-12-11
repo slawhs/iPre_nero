@@ -26,13 +26,15 @@ import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException
 
-from grupo2_pkg.interceptar_cubo import BAJAR, FIN, InterceptarCubo
+from grupo2_pkg.interceptar_cubo import BAJAR, ESPERA, FIN, InterceptarCubo
+from std_msgs.msg import Empty
 
 ESPERAR_CIERRE = 'esperar_cierre'
 
 CERRAR = 'cerrar'
 LEVANTAR = 'levantar'
 BAILAR = 'bailar'
+REINICIAR = 'reiniciar'
 
 
 class RecogerCubo(InterceptarCubo):
@@ -55,17 +57,21 @@ class RecogerCubo(InterceptarCubo):
             'retraso_cierre': 0.0,        # s, espera abajo antes de cerrar (0 = cerrar al llegar)
             # Festejo al levantar el cubo: un infinito (lemniscata) en el plano y-z alrededor
             # del punto levantado, por waypoints.
-            'baile': True,
+            'baile': False,
             'baile_ancho': 0.04,          # m, medio ancho del infinito (en y)
             'baile_alto': 0.02,           # m, medio alto de cada lazo (en z)
-            'baile_puntos': 16,
-            'baile_tol': 0.01,            # m, se pasa al siguiente punto a esta distancia
+            'baile_puntos': 12,
+            'baile_tol': 0.015,           # m, a esta distancia se cancela el punto y se manda el siguiente
+                                          #    (sin parar en cada punto)
+            'baile_giro': 8.0,            # grados, giro de la pinza ida y vuelta (yaw) durante el infinito
         }
         for k, v in p.items():
             setattr(self, k, self.declare_parameter(k, v).value)
         self.levantado = self.objetivo + np.array([0.0, 0.0, self.altura_levantar])
         self.historial_apertura = []
         self.t_cierre = None
+        # Espacio en la terminal de nero_base (abre la pinza) -> volver a esperar el siguiente cubo
+        self.create_subscription(Empty, '/commands/pinza_abierta', self.reiniciar_cb, 10)
         self.t_dedos = {}      # 'mueve' / 'toca': instante (monotonic) en que la apertura cruza cada umbral
 
     def joint_states_cb(self, msg):
@@ -106,6 +112,18 @@ class RecogerCubo(InterceptarCubo):
         self.get_logger().info('Cerrando la pinza...')
         self.cambiar_fase(CERRAR)
 
+    def reiniciar_cb(self, _msg):
+        """Se abrio la pinza a mano: se descarta lo que habia y se vuelve a esperar un cubo."""
+        if self.fase in (ESPERA, REINICIAR):
+            return   # aun no arranco, o ya se esta reiniciando
+        self.get_logger().warn('Pinza abierta desde nero_base: reinicio, vuelvo a posicion y espero el siguiente cubo.')
+        self.cancelar(0)   # vacia la cola de waypoint_manager
+        self.reiniciar_medida()
+        self.id_cierre = None
+        self.t_cierre = None
+        self.historial_apertura = []
+        self.cambiar_fase(REINICIAR)
+
     def sin_cubo(self):
         """La pinza cerro sin cubo: bajo ancho_min, o llego a la apertura ordenada (nada la freno)."""
         return self.apertura is not None and (
@@ -124,6 +142,12 @@ class RecogerCubo(InterceptarCubo):
         return max(aperturas) - min(aperturas) < self.estable
 
     def rutina_cb(self):
+        if self.fase == REINICIAR:
+            # Un momento para que la cancelacion llegue antes que los waypoints nuevos
+            if time.monotonic() - self.t0 >= 0.3:
+                self.ir_a_posicion()
+            return
+
         if self.fase == ESPERAR_CIERRE:
             if time.monotonic() - self.t0 >= self.retraso_cierre:
                 self.cerrar()
@@ -156,23 +180,30 @@ class RecogerCubo(InterceptarCubo):
                     self.terminar('Listo.')
                     return
                 # Infinito: y = baile_ancho sin(s), z = baile_alto sin(2s); termina en el centro
+                # y la pinza gira ida y vuelta (yaw) dos veces por vuelta
                 s = np.linspace(0.0, 2 * np.pi, int(self.baile_puntos) + 1)[1:]
-                self.puntos_baile = [self.levantado + np.array([0.0, self.baile_ancho * np.sin(k),
-                                                                self.baile_alto * np.sin(2 * k)])
-                                     for k in s]
-                self.get_logger().info('Bailando: un infinito con el cubo.')
-                self.enviar_pose(self.puntos_baile[0])
+                rpy = np.array(self.rpy_pinch, dtype=float)
+                self.puntos_baile = [
+                    (self.levantado + np.array([0.0, self.baile_ancho * np.sin(k),
+                                                self.baile_alto * np.sin(2 * k)]),
+                     rpy + np.array([0.0, 0.0, self.baile_giro * np.sin(2 * k)]))
+                    for k in s]
+                self.get_logger().info('Bailando: un infinito con el cubo, girando la pinza.')
+                self.id_baile = self.enviar_pose(*self.puntos_baile[0])
                 self.cambiar_fase(BAILAR)
             elif self.expirado():
                 self.terminar('No se alcanzo la altura de levantamiento.', aviso=True)
 
         elif self.fase == BAILAR:
-            if self.cerca_de(self.puntos_baile[0], tol=self.baile_tol):
+            if self.cerca_de(self.puntos_baile[0][0], rpy=self.puntos_baile[0][1],
+                             tol=self.baile_tol, tol_rot=0.2):
                 self.puntos_baile.pop(0)
                 if not self.puntos_baile:
                     self.terminar('LEVANTADO y bailado.')
                     return
-                self.enviar_pose(self.puntos_baile[0])
+                # Sin esperar a que waypoint_manager de el punto por alcanzado: se pasa de largo
+                self.cancelar(self.id_baile)
+                self.id_baile = self.enviar_pose(*self.puntos_baile[0])
                 self.t0 = time.monotonic()
             elif self.expirado():
                 self.terminar('El baile no termino (punto inalcanzable?). El cubo sigue agarrado.')

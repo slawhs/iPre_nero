@@ -196,6 +196,10 @@ class ArmarPiramideSensor(RecogerCubo):
             self.id_cierre = None
         self.iniciar_secuencia([('pinza', self.apertura_abierta)] + self.pasos_vuelta(), REINTENTAR)
 
+    def reiniciar_cb(self, _msg):
+        """La piramide no se reinicia con la pinza (Espacio en nero_base solo abre la pinza)."""
+        return
+
     def esperar_cubo(self):
         self.reiniciar_medida()
         self.t_cierre = None
