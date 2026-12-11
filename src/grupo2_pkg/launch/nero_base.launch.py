@@ -7,7 +7,8 @@
   proximity_sensor   Arduino UNO R4 por USB -> /proximity (sensor:=false para no lanzarlo)
   Teclas en esta terminal (teclas:=false para desactivarlas):
                      Enter   -> /commands/home: el brazo vuelve a la pose inicial
-                     Espacio -> abre la pinza (directo a /control/joint_states, sin cola)
+                     Espacio -> abre la pinza (directo a /control/joint_states, sin cola) y avisa en
+                                /commands/pinza_abierta: recoger_cubo vuelve a posicion y espera otro cubo
   espejo_mujoco      (solo mode:=real) MuJoCo que copia el brazo real y ubica el cubo con el
                      sensor (espejo:=false para no abrirlo)
 
@@ -60,6 +61,7 @@ def escuchar_teclas(context):
     nodo = get_ros_node(context)
     pub_home = nodo.create_publisher(Empty, '/commands/home', 10)
     pub_pinza = nodo.create_publisher(JointState, '/control/joint_states', 10)
+    pub_aviso = nodo.create_publisher(Empty, '/commands/pinza_abierta', 10)
     fd = sys.stdin.fileno()
     original = termios.tcgetattr(fd)
     atexit.register(termios.tcsetattr, fd, termios.TCSADRAIN, original)
@@ -83,6 +85,7 @@ def escuchar_teclas(context):
                 msg.position = [APERTURA_ABIERTA]
                 for _ in range(3):   # el driver a veces ignora una orden suelta
                     pub_pinza.publish(msg)
+                pub_aviso.publish(Empty())
                 print(f'[nero_base] Espacio: abriendo la pinza a {100 * APERTURA_ABIERTA:.0f} cm.', flush=True)
 
     threading.Thread(target=leer, daemon=True).start()

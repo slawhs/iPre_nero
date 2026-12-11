@@ -84,7 +84,7 @@
     # ---------------- Pinza ----------------
     apertura_abierta: 0.10      # m, apertura al esperar el cubo
     umbral_abierto: 0.085       # m, apertura minima para darla por abierta
-    baile: true                 # al levantar el cubo hace un infinito (waypoints) alrededor del punto levantado
+    baile: false                # true: al levantar el cubo hace UN infinito (16 waypoints) y termina
     baile_ancho: 0.04           # m, medio ancho del infinito (y)
     baile_alto: 0.02            # m, medio alto de cada lazo (z)
     baile_puntos: 16

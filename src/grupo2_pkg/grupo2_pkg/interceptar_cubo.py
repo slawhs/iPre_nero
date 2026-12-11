@@ -575,6 +575,26 @@ class InterceptarCubo(Node):
         """Siguiente fase con la pinza abajo."""
         self.cambiar_fase(VERIFICAR)
 
+    def ir_a_posicion(self):
+        """Abre la pinza y va a esperar el cubo (sobrevuelo, y abajo si esperar_abajo)."""
+        self.enviar_gripper(self.apertura_abierta)
+        if self.usar_aproximacion:
+            # Primero al sobrevuelo con la orientacion intermedia, luego girar ahi mismo
+            self.enviar_pose(self.sobrevuelo, self.rpy_aproximacion)
+            self.get_logger().info(
+                f'Aproximacion con orientacion intermedia '
+                f'{list(self.rpy_aproximacion)} grados.')
+        self.enviar_pose(self.sobrevuelo)
+        self.get_logger().info(
+            f'Abriendo pinza a {100 * self.apertura_abierta:.0f} cm y sobrevolando '
+            f'{np.round(self.sobrevuelo, 3)}.')
+        if self.esperar_abajo:
+            self.enviar_pose(self.objetivo)
+            self.get_logger().info(
+                f'Luego baja al punto de agarre {np.round(self.objetivo, 3)} y espera '
+                f'ahi el cubo con la pinza abierta.')
+        self.cambiar_fase(SOBREVOLAR)
+
     def terminar(self, mensaje, aviso=False):
         (self.get_logger().warn if aviso else self.get_logger().info)(mensaje)
         self.fase = FIN
@@ -646,23 +666,7 @@ class InterceptarCubo(Node):
             if getattr(self, 'listo_desde', None) is None:
                 self.listo_desde = time.monotonic()
             if time.monotonic() - self.listo_desde >= 1.0:
-                self.enviar_gripper(self.apertura_abierta)
-                if self.usar_aproximacion:
-                    # Primero al sobrevuelo con la orientacion intermedia, luego girar ahi mismo
-                    self.enviar_pose(self.sobrevuelo, self.rpy_aproximacion)
-                    self.get_logger().info(
-                        f'Aproximacion con orientacion intermedia '
-                        f'{list(self.rpy_aproximacion)} grados.')
-                self.enviar_pose(self.sobrevuelo)
-                self.get_logger().info(
-                    f'Abriendo pinza a {100 * self.apertura_abierta:.0f} cm y sobrevolando '
-                    f'{np.round(self.sobrevuelo, 3)}.')
-                if self.esperar_abajo:
-                    self.enviar_pose(self.objetivo)
-                    self.get_logger().info(
-                        f'Luego baja al punto de agarre {np.round(self.objetivo, 3)} y espera '
-                        f'ahi el cubo con la pinza abierta.')
-                self.cambiar_fase(SOBREVOLAR)
+                self.ir_a_posicion()
 
         elif self.fase == SOBREVOLAR:
             abierta = self.apertura is not None and self.apertura >= self.umbral_abierto

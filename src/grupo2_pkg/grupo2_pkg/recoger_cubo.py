@@ -26,13 +26,15 @@ import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException
 
-from grupo2_pkg.interceptar_cubo import BAJAR, FIN, InterceptarCubo
+from grupo2_pkg.interceptar_cubo import BAJAR, ESPERA, FIN, InterceptarCubo
+from std_msgs.msg import Empty
 
 ESPERAR_CIERRE = 'esperar_cierre'
 
 CERRAR = 'cerrar'
 LEVANTAR = 'levantar'
 BAILAR = 'bailar'
+REINICIAR = 'reiniciar'
 
 
 class RecogerCubo(InterceptarCubo):
@@ -55,7 +57,7 @@ class RecogerCubo(InterceptarCubo):
             'retraso_cierre': 0.0,        # s, espera abajo antes de cerrar (0 = cerrar al llegar)
             # Festejo al levantar el cubo: un infinito (lemniscata) en el plano y-z alrededor
             # del punto levantado, por waypoints.
-            'baile': True,
+            'baile': False,
             'baile_ancho': 0.04,          # m, medio ancho del infinito (en y)
             'baile_alto': 0.02,           # m, medio alto de cada lazo (en z)
             'baile_puntos': 16,
@@ -66,6 +68,8 @@ class RecogerCubo(InterceptarCubo):
         self.levantado = self.objetivo + np.array([0.0, 0.0, self.altura_levantar])
         self.historial_apertura = []
         self.t_cierre = None
+        # Espacio en la terminal de nero_base (abre la pinza) -> volver a esperar el siguiente cubo
+        self.create_subscription(Empty, '/commands/pinza_abierta', self.reiniciar_cb, 10)
         self.t_dedos = {}      # 'mueve' / 'toca': instante (monotonic) en que la apertura cruza cada umbral
 
     def joint_states_cb(self, msg):
@@ -106,6 +110,18 @@ class RecogerCubo(InterceptarCubo):
         self.get_logger().info('Cerrando la pinza...')
         self.cambiar_fase(CERRAR)
 
+    def reiniciar_cb(self, _msg):
+        """Se abrio la pinza a mano: se descarta lo que habia y se vuelve a esperar un cubo."""
+        if self.fase in (ESPERA, REINICIAR):
+            return   # aun no arranco, o ya se esta reiniciando
+        self.get_logger().warn('Pinza abierta desde nero_base: reinicio, vuelvo a posicion y espero el siguiente cubo.')
+        self.cancelar(0)   # vacia la cola de waypoint_manager
+        self.reiniciar_medida()
+        self.id_cierre = None
+        self.t_cierre = None
+        self.historial_apertura = []
+        self.cambiar_fase(REINICIAR)
+
     def sin_cubo(self):
         """La pinza cerro sin cubo: bajo ancho_min, o llego a la apertura ordenada (nada la freno)."""
         return self.apertura is not None and (
@@ -124,6 +140,12 @@ class RecogerCubo(InterceptarCubo):
         return max(aperturas) - min(aperturas) < self.estable
 
     def rutina_cb(self):
+        if self.fase == REINICIAR:
+            # Un momento para que la cancelacion llegue antes que los waypoints nuevos
+            if time.monotonic() - self.t0 >= 0.3:
+                self.ir_a_posicion()
+            return
+
         if self.fase == ESPERAR_CIERRE:
             if time.monotonic() - self.t0 >= self.retraso_cierre:
                 self.cerrar()
