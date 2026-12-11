@@ -46,6 +46,8 @@ class RosOperator(Node):
         self.declare_parameter("handle_pose_topic", "/right_handle_pose")
         self.declare_parameter("feedback_tcp_pose_topic", "/feedback/tcp_pose")
         self.declare_parameter("delta_pose_topic", "/delta_pose")
+        # con la teleop detenida: adónde iría el objetivo (solo visualización, la IK no lo usa)
+        self.declare_parameter("preview_pose_topic", "/delta_pose_preview")
         self.declare_parameter("control_joint_topic", "/control/joint_states")
 
         # Button mapping parameters
@@ -75,6 +77,10 @@ class RosOperator(Node):
         self.hand_name = str(self.get_parameter("hand_name").value)
 
         self.pub_delta_pose = self.create_publisher(PoseStamped, delta_pose_topic, 10)
+        self.pub_preview = self.create_publisher(
+            PoseStamped, str(self.get_parameter("preview_pose_topic").value), 10)
+        # pose de la mano que corresponde al TCP en la vista previa (se fija al detener)
+        self.preview_anchor = None
         self.pub_move_j = self.create_publisher(JointState, control_joint_topic, 10)
 
         # Callback inputs
@@ -201,6 +207,7 @@ class RosOperator(Node):
             if self.flag:
                 self.get_logger().info(f"[{self.hand_name}] 停止遥操作")
             self.flag = False
+            self.preview_anchor = None   # se re-ancla abajo con la mano actual
             if self.tcp_x is not None:
                 self.zero_matrix = xyzrpy_to_mat(
                     self.tcp_x,
@@ -212,19 +219,29 @@ class RosOperator(Node):
                 )
                 self.start_pose_matrix = self.zero_matrix
 
-        if self.flag:
+        if not self.flag:
+            # vista previa: la mano movida desde el ancla, aplicada al TCP
+            if self.preview_anchor is None:
+                self.preview_anchor = xyzrpy_to_mat(*current_pose)
+            xyz, quat = calc_pose_incre(self.preview_anchor, current_pose, self.zero_matrix)
+            self.pub_preview.publish(self._pose_msg(xyz, quat))
+        else:
+            self.preview_anchor = None
             xyz, quat = calc_pose_incre(self.start_pose_matrix, current_pose, self.zero_matrix)
-            pose_msg = PoseStamped()
-            pose_msg.header.stamp = self.get_clock().now().to_msg()
-            pose_msg.header.frame_id = "vr_device"
-            pose_msg.pose.position.x = float(xyz[0])
-            pose_msg.pose.position.y = float(xyz[1])
-            pose_msg.pose.position.z = float(xyz[2])
-            pose_msg.pose.orientation.x = float(quat[0])
-            pose_msg.pose.orientation.y = float(quat[1])
-            pose_msg.pose.orientation.z = float(quat[2])
-            pose_msg.pose.orientation.w = float(quat[3])
-            self.pub_delta_pose.publish(pose_msg)
+            self.pub_delta_pose.publish(self._pose_msg(xyz, quat))
+
+    def _pose_msg(self, xyz, quat):
+        pose_msg = PoseStamped()
+        pose_msg.header.stamp = self.get_clock().now().to_msg()
+        pose_msg.header.frame_id = "vr_device"
+        pose_msg.pose.position.x = float(xyz[0])
+        pose_msg.pose.position.y = float(xyz[1])
+        pose_msg.pose.position.z = float(xyz[2])
+        pose_msg.pose.orientation.x = float(quat[0])
+        pose_msg.pose.orientation.y = float(quat[1])
+        pose_msg.pose.orientation.z = float(quat[2])
+        pose_msg.pose.orientation.w = float(quat[3])
+        return pose_msg
 
     def destroy_node(self):
         self.oculus_reader.stop()

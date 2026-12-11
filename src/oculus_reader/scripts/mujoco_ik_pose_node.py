@@ -9,7 +9,7 @@ pub_pose.py y pub_delta_pose.py de QuestArmTeleop se usan sin cambios:
   escucha  /feedback/joint_states  JointState   estado del brazo (puente MuJoCo)
   publica  /control/joint_states   JointState   joint1..7 (comando directo al puente)
   publica  /control/move_j         JointState   solo al arrancar: lleva el brazo a la
-                                                pose inicial de teleop (joint2=-30°, joint4=120°)
+                                                pose inicial de teleop (joint2=-11°, joint4=90°)
 
 Cadena de suavizado y seguridad (en orden):
   0. Al empezar (A) se exige UN solo publicador de /feedback/joint_states (dos drivers del
@@ -41,10 +41,11 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import JointState
+from std_msgs.msg import Float32
 
 from motion_limiter import CartesianLimiter, JointLimiter
 from mujoco_ik import ARM_JOINTS, MujocoArmIK
-from pose_filter import PoseLowPass, PoseOneEuro
+from pose_filter import PoseDeadband, PoseLowPass, PoseOneEuro
 
 
 class MujocoIKPoseNode(Node):
@@ -56,7 +57,9 @@ class MujocoIKPoseNode(Node):
         self.declare_parameter("base_body", "base_link")
         self.declare_parameter("tool_translation_xyz", [0.1755, 0.0, -0.0235])
         self.declare_parameter("tool_pre_rot_rpy", [0.0, 0.0, 0.0])
-        self.declare_parameter("initial_q", [0.0, -0.5236, 0.0, 2.0944, 0.0, 0.0, 0.0])
+        # joint4=120° dejaba el codo a <1° de su límite (2.14 rad): la IK no podía bajar ni acercar
+        # el TCP. Con joint4=90° hay holgura para ±15 cm en todas las direcciones.
+        self.declare_parameter("initial_q", [0.0, -0.2, 0.0, 1.5708, 0.0, 0.0, 0.0])
         self.declare_parameter("go_to_initial_pose", True)
         self.declare_parameter("w_pos", 1.0)
         self.declare_parameter("w_ori", 0.5)
@@ -84,6 +87,9 @@ class MujocoIKPoseNode(Node):
         self.declare_parameter("pos_beta", 2.0)         # Hz por m/s; mayor = menos retardo al moverse
         self.declare_parameter("rot_min_cutoff", 1.0)
         self.declare_parameter("rot_beta", 0.5)
+        # zona muerta tras el filtro: con la mano quieta el objetivo no se mueve (0 = sin zona)
+        self.declare_parameter("pos_deadband", 0.003)   # m
+        self.declare_parameter("rot_deadband_deg", 1.5)
         self.declare_parameter("output_tau", 0.0)       # s; 0 = desactivado (los perfiles ya suavizan; con dt
         # variable un pasa-bajos mete ondulación en la velocidad)
         self.declare_parameter("stale_timeout", 0.3)    # s sin /delta_pose = teleop detenida
@@ -168,8 +174,12 @@ class MujocoIKPoseNode(Node):
             filt_desc = "One Euro"
         else:
             raise ValueError(f"filter_type='{filter_type}' no válido: usa 'one_euro' o 'lowpass'.")
+        self.deadband = PoseDeadband(float(gp("pos_deadband")),
+                                     np.radians(float(gp("rot_deadband_deg"))))
         if not self.filter_enable:
             filt_desc = "desactivado"
+        filt_desc += (f" + zona muerta {float(gp('pos_deadband')) * 1000:.1f} mm / "
+                      f"{float(gp('rot_deadband_deg')):.1f}°")
         self.get_logger().info(f"Filtro de la pose del Quest: {filt_desc}")
         self.output_tau = float(gp("output_tau"))
         self.stale = float(gp("stale_timeout"))
@@ -180,6 +190,8 @@ class MujocoIKPoseNode(Node):
 
         self.pub_cmd = self.create_publisher(JointState, gp("pin_joint_status_topic"), 10)
         self.pub_move_j = self.create_publisher(JointState, gp("move_j_topic"), 10)
+        # error de posición de la IK [m]: mujoco_mirror pinta el objetivo en rojo si no se alcanza
+        self.pub_err = self.create_publisher(Float32, "/ik_pos_error", 10)
         self.feedback_topic = gp("feedback_joint_topic")
         self.fb_stamp = None    # sello del último feedback aceptado
         self.create_subscription(JointState, self.feedback_topic, self.feedback_cb, 10)
@@ -245,6 +257,7 @@ class MujocoIKPoseNode(Node):
                 self.get_logger().info("Teleop reiniciada: bloqueo liberado.")
             self.fault = None
             self.filt.reset()
+            self.deadband.reset()
             self.raw_last = None
         if self.fault is not None:
             return
@@ -269,6 +282,7 @@ class MujocoIKPoseNode(Node):
         t = stamp if stamp > 0.0 else now
         if self.filter_enable:
             p, R = self.filt(t, p, R)
+        p, R = self.deadband(p, R)
         self.target = (p, R)
         self.t_target = now
         # un objetivo nuevo cancela el frenado: se sigue desde el estado actual (continuo)
@@ -343,6 +357,7 @@ class MujocoIKPoseNode(Node):
         if not np.all(np.isfinite(q_ik)):
             self.get_logger().error("IK devolvió valores no finitos; se descarta.")
             q_ik = self.joints.q
+        self.pub_err.publish(Float32(data=float(err_p)))
         q_lim = self.joints.step(q_ik, dt)
         if self.braking and cart_stopped:
             # fin del frenado: articulaciones casi quietas. La IK puede seguir moviendo el

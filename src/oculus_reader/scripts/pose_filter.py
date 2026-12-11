@@ -114,3 +114,40 @@ class PoseLowPass:
         self.R1 = Rotation.from_rotvec(a * (R * self.R1.inv()).as_rotvec()) * self.R1
         self.R2 = Rotation.from_rotvec(a * (self.R1 * self.R2.inv()).as_rotvec()) * self.R2
         return self.p2.copy(), self.R2.as_matrix()
+
+
+class PoseDeadband:
+    """Zona muerta con arrastre para la pose ya filtrada: elimina el temblor residual.
+
+    El objetivo queda QUIETO mientras la pose filtrada esté a menos de pos_m / rot_rad
+    de él. Si se sale, el objetivo se arrastra lo justo para quedar en el borde de la
+    zona: sigue el movimiento sin saltos ni retardo, con un desfase de a lo más pos_m
+    (rot_rad) respecto de la mano. Con 0 se desactiva cada parte.
+    """
+
+    def __init__(self, pos_m=0.003, rot_rad=0.026):
+        self.pos_m = max(float(pos_m), 0.0)
+        self.rot_rad = max(float(rot_rad), 0.0)
+        self.reset()
+
+    def reset(self):
+        self.p = None
+        self.R = None
+
+    def __call__(self, p, R):
+        p = np.asarray(p, float)
+        R = Rotation.from_matrix(np.asarray(R, float))
+        if self.p is None:
+            self.p, self.R = p.copy(), R
+            return self.p.copy(), self.R.as_matrix()
+
+        e = p - self.p
+        d = float(np.linalg.norm(e))
+        if d > self.pos_m:
+            self.p = self.p + e * (1.0 - self.pos_m / d)
+
+        rv = (R * self.R.inv()).as_rotvec()
+        a = float(np.linalg.norm(rv))
+        if a > self.rot_rad:
+            self.R = Rotation.from_rotvec(rv * (1.0 - self.rot_rad / a)) * self.R
+        return self.p.copy(), self.R.as_matrix()

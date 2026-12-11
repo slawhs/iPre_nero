@@ -28,6 +28,8 @@ PRUDENCIA: brazo despejado, mano en el botón de parada, primera prueba lenta.
   ros2 launch oculus_reader teleop_single_nero_real.launch.py pos_min_cutoff:=2.0
   # pasa-bajos fijo (suaviza siempre, con algo de retardo) en vez del One Euro:
   ros2 launch oculus_reader teleop_single_nero_real.launch.py filter_type:=lowpass
+  # zona muerta (quita el temblor con la mano quieta); más grande = más firme, menos fino:
+  ros2 launch oculus_reader teleop_single_nero_real.launch.py pos_deadband:=0.005 rot_deadband_deg:=2.5
   ros2 launch oculus_reader teleop_single_nero_real.launch.py filter_type:=lowpass lowpass_hz:=1.0
   # más lento (primera prueba) / más ágil cuando ya esté probado:
   ros2 launch oculus_reader teleop_single_nero_real.launch.py max_lin_speed:=0.08 max_lin_accel:=0.3
@@ -136,7 +138,8 @@ def launch_setup(context, *args, **kwargs):
             # perfil de movimiento: velocidad y aceleración (cambios de velocidad) limitadas
             **{n: float(LaunchConfiguration(n).perform(context)) for n in (
                 "max_joint_accel", "max_lin_speed", "max_lin_accel",
-                "max_ang_speed", "max_ang_accel", "max_tracking_error")},
+                "max_ang_speed", "max_ang_accel", "max_tracking_error",
+                "pos_deadband", "rot_deadband_deg")},
         }],
     )
 
@@ -144,7 +147,10 @@ def launch_setup(context, *args, **kwargs):
     mirror = Node(
         package="oculus_reader", executable="mujoco_mirror.py", name="mujoco_mirror",
         output="screen",
-        parameters=[{"model_path": scene_path}],
+        parameters=[{"model_path": scene_path,
+                     "zone_spheres": ZONE_SPHERES or [0.0],
+                     "zone_boxes": ZONE_BOXES or [0.0],
+                     "cbf_margin": CBF_MARGIN}],
         condition=IfCondition(LaunchConfiguration("mujoco_viewer")),
     )
 
@@ -217,6 +223,10 @@ def generate_launch_description():
                               description="Filtro de posición [Hz]: menor = más suave y más retardo"),
         DeclareLaunchArgument("rot_min_cutoff", default_value="1.0",
                               description="Filtro de orientación [Hz]"),
+        DeclareLaunchArgument("pos_deadband", default_value="0.003",
+                              description="Zona muerta de posición [m]: con la mano quieta el brazo no se mueve"),
+        DeclareLaunchArgument("rot_deadband_deg", default_value="1.5",
+                              description="Zona muerta de orientación [grados]"),
         DeclareLaunchArgument("output_tau", default_value="0.0",
                               description="Suavizado articular [s] (0 = desactivado)"),
         DeclareLaunchArgument("rviz", default_value="true", choices=["true", "false"]),
