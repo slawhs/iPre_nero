@@ -55,12 +55,24 @@ SCENE = "scene_nero_arm.xml"   # solo cinemática: sin mesa ni cubo
 TOOL_XYZ = [0.0, 0.0, 0.0]
 TCP_OFFSET = "[" + ", ".join(str(v) for v in TOOL_XYZ) + ", 0.0, 0.0, 0.0]"
 
-# ---- Zonas prohibidas (CBF), marco base_link [m]. Mismas que la simulación. ----
-# Esferas: [cx, cy, cz, radio, ...]   Cajas: [cx, cy, cz, hx, hy, hz, ...]
-# En el brazo real la zona NO se ve: márcala en el espacio con estas coordenadas.
-ZONE_SPHERES = [-0.42, 0.03, 0.26, 0.08]
-ZONE_BOXES = []
-CBF_MARGIN = 0.03
+# ---- Zona prohibida (CBF), marco base_link [m] ----
+# Una sola caja: la MESA bajo el brazo, por delante de él (-x), para no pasarla a llevar.
+# Supone que la base del brazo está apoyada en la mesa (superficie en z = MESA_Z).
+# La cara superior se sube MESA_HOLGURA: los puntos que vigila la CBF (link4..7 y el
+# origen de los dedos, gripper_link1/2) quedan por encima de las puntas de los dedos.
+# AJUSTAR a la mesa real antes de usar en el robot.
+MESA_Z = -0.04        # altura de la superficie de la mesa en base_link
+MESA_HOLGURA = 0.05   # cuánto se sube la cara superior de la zona sobre la mesa
+MESA_X = (-0.80, -0.10)   # desde dónde hasta dónde llega por delante (deja libre la base)
+MESA_Y = (-0.60, 0.60)    # ancho de la mesa
+MESA_ESPESOR = 0.20
+_top = MESA_Z + MESA_HOLGURA
+ZONE_SPHERES = []
+ZONE_BOXES = [
+    (MESA_X[0] + MESA_X[1]) / 2, (MESA_Y[0] + MESA_Y[1]) / 2, _top - MESA_ESPESOR / 2,
+    (MESA_X[1] - MESA_X[0]) / 2, (MESA_Y[1] - MESA_Y[0]) / 2, MESA_ESPESOR / 2,
+]
+CBF_MARGIN = 0.03   # holgura alrededor de la zona [m] (≈ grosor del brazo)
 
 
 def _model_dirs(arg):

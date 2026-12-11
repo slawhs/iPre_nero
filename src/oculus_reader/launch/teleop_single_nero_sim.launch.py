@@ -48,13 +48,24 @@ MODEL_SUBDIR = os.path.join("mujoco", "agilex_arm", "agilex_nero")
 # link7 -> TCP del gripper (igual que tcp_offset del launch real y que pinch_site)
 TOOL_XYZ = [0.1755, 0.0, -0.0235]
 
-# ---- Zonas prohibidas para el brazo (CBF), en el marco base_link [m] ----
-# Esferas: [cx, cy, cz, radio, ...]    Cajas: [cx, cy, cz, hx, hy, hz, ...]
-# Vacío = sin CBF. Ejemplo (esfera de 8 cm entre la pose inicial y el cubo):
-#   ZONE_SPHERES = [-0.42, 0.03, 0.26, 0.08]
-ZONE_SPHERES = [-0.42, 0.03, 0.26, 0.08]   # igual que zona_cbf en scene_nero_cubo.xml
-ZONE_BOXES = []
-CBF_MARGIN = 0.03   # holgura alrededor de las zonas [m] (≈ grosor del brazo)
+# ---- Zona prohibida (CBF), marco base_link [m] ----
+# Una sola caja: la MESA bajo el brazo, por delante de él (-x), para no pasarla a llevar.
+# Supone que la base del brazo está apoyada en la mesa (superficie en z = MESA_Z).
+# La cara superior se sube MESA_HOLGURA: los puntos que vigila la CBF (link4..7 y el
+# origen de los dedos, gripper_link1/2) quedan por encima de las puntas de los dedos.
+# AJUSTAR a la mesa real antes de usar en el robot.
+MESA_Z = -0.04        # altura de la superficie de la mesa en base_link
+MESA_HOLGURA = 0.05   # cuánto se sube la cara superior de la zona sobre la mesa
+MESA_X = (-0.80, -0.10)   # desde dónde hasta dónde llega por delante (deja libre la base)
+MESA_Y = (-0.60, 0.60)    # ancho de la mesa
+MESA_ESPESOR = 0.20
+_top = MESA_Z + MESA_HOLGURA
+ZONE_SPHERES = []
+ZONE_BOXES = [
+    (MESA_X[0] + MESA_X[1]) / 2, (MESA_Y[0] + MESA_Y[1]) / 2, _top - MESA_ESPESOR / 2,
+    (MESA_X[1] - MESA_X[0]) / 2, (MESA_Y[1] - MESA_Y[0]) / 2, MESA_ESPESOR / 2,
+]
+CBF_MARGIN = 0.03   # holgura alrededor de la zona [m] (≈ grosor del brazo)
 
 
 def _find_model_dir(model_dir_arg):
