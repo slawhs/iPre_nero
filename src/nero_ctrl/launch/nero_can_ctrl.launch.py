@@ -36,6 +36,7 @@ from launch_ros.actions import Node
 def launch_setup(context, *args, **kwargs):
     mode = LaunchConfiguration("mode").perform(context)
     can_port = LaunchConfiguration("can_port").perform(context)
+    speed_percent = LaunchConfiguration("speed_percent").perform(context)
     scene = LaunchConfiguration("scene").perform(context)
     rviz = LaunchConfiguration("rviz").perform(context)
     start_delay = float(LaunchConfiguration("start_delay").perform(context))
@@ -72,6 +73,7 @@ def launch_setup(context, *args, **kwargs):
                 "effector_type": "agx_gripper",
                 "tcp_offset": "[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]",
                 "control_enabled": "true",
+                "speed_percent": speed_percent,
             }.items(),
         )
         return [backend, *nodes]
@@ -109,6 +111,12 @@ def generate_launch_description():
             "can_port",
             default_value="can0",
             description="Puerto CAN (solo mode:=real)",
+        ),
+        DeclareLaunchArgument(
+            "speed_percent",
+            default_value="0",
+            description="Tope de velocidad del controlador del brazo, 1-100 (solo mode:=real). "
+                        "0 = no se toca y el brazo conserva el ultimo valor que se le grabo por CAN.",
         ),
         DeclareLaunchArgument(
             "scene",

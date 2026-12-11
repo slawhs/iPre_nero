@@ -108,6 +108,7 @@ def nodos(context, *args, **kwargs):
         launch_arguments={
             'mode': modo,
             'can_port': arg('can_port'),
+            'speed_percent': arg('speed_percent'),
             'scene': arg('scene'),
             'rviz': arg('rviz'),
             'bridge_args': bridge_args,
@@ -150,6 +151,9 @@ def generate_launch_description():
                               description='real: brazo por CAN | sim: MuJoCo en lugar del brazo'),
         DeclareLaunchArgument('can_port', default_value='can0',
                               description='Interfaz CAN del brazo (solo mode:=real)'),
+        DeclareLaunchArgument('speed_percent', default_value='0',
+                              description='Tope de velocidad del brazo, 1-100 (solo mode:=real). 0 = no se '
+                                          'toca: el brazo conserva el ultimo valor grabado por CAN'),
         DeclareLaunchArgument('sensor', default_value='true', choices=['true', 'false'],
                               description='Lanzar proximity_sensor_node (Arduino por USB)'),
         DeclareLaunchArgument('sensor_port', default_value='auto',
