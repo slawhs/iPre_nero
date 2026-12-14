@@ -2,6 +2,8 @@
 
 Cadena: `Quest -> pub_pose -> pub_delta_pose -> /delta_pose -> mujoco_ik_pose_node (IK + CBF) -> /control/joint_states -> agx_arm_ctrl (CAN) -> brazo real`.
 
+Para más información sobre el setup del Quest y la app, ver [agilexrobotics/QuestArmTeleop](https://github.com/agilexrobotics/QuestArmTeleop).
+
 ### 1. Preparar el Quest (conexión USB)
 
 1. Conectar el Quest al PC por USB, con el modo desarrollador activado, y aceptar la depuración USB dentro del visor.
