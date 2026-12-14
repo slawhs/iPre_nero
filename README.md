@@ -1,5 +1,9 @@
 # iPre_nero
 
+## Teleoperación con el Meta Quest
+
+Pasos para ejecutar la teleop del Nero real: ver [README_TELEOP.md](README_TELEOP.md).
+
 
 ## Quick Start
 
